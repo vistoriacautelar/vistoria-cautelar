@@ -484,6 +484,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;
           <div class="laudo-tipo-titulo">Completo</div>
           <div class="laudo-tipo-sub">Modelo CNRP — capa, anexos, identificação</div>
         </div>
+        <div class="laudo-tipo-card" data-tipo="nexo" onclick="setTipoLaudo('nexo')" style="grid-column:1/-1">
+          <div class="laudo-tipo-titulo">Nexo Causal</div>
+          <div class="laudo-tipo-sub">Vistoria de causalidade — gera documento Word para concluir o parecer</div>
+        </div>
       </div>
     </div>
     <div class="card"><h2>Tipo de imovel</h2>
@@ -491,7 +495,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;
       <div class="field"><label>Tipo de construção</label><select id="nv-tipo"><option value="">Selecione...</option><option>Térrea</option><option>Sobrado</option><option>Galpão</option><option>Soleira Negativa</option><option>Outros</option></select></div>
     </div>
     <button class="btn primary" onclick="criarVistoria()">Iniciar Vistoria</button>
-    <p style="text-align:center;font-size:11px;color:#aaa;margin-top:10px">Versão do app: v20261105-2</p>
+    <p style="text-align:center;font-size:11px;color:#aaa;margin-top:10px">Versão do app: v20261109-2</p>
     <div style="margin-top:18px;padding-top:14px;border-top:1px dashed #d4d4d8">
       <p style="font-size:12px;color:#888;text-align:center;margin-bottom:6px">Imóvel sem ninguém presente?</p>
       <button class="btn" onclick="iniciarComoAusente()" style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;width:100%">⏳ Iniciar como Ausente — Passível de Retorno</button>
@@ -837,6 +841,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;
     <div class="field"><label>Nome *</label><input type="text" id="mc-nome"></div>
     <div class="field"><label>RRT *</label><input type="text" id="mc-rrt"></div>
     <div class="field"><label>Responsavel tecnico</label><input type="text" id="mc-resp"></div>
+    <div class="field"><label>Obra <span style="font-weight:400;color:#888">(laudo de Nexo Causal)</span></label><input type="text" id="mc-obra" placeholder="Ex: SABESP Integra Tietê – Pacote 10 C"></div>
+    <div class="field"><label>CNPJ <span style="font-weight:400;color:#888">(laudo de Nexo Causal)</span></label><input type="text" id="mc-cnpj" placeholder="00.000.000/0001-00"></div>
     <div class="grid2" style="margin-top:8px"><button class="btn" onclick="closeModal('modal-cliente')">Cancelar</button><button class="btn primary" onclick="salvarCliente()">Salvar</button></div>
   </div>
 </div>
@@ -1034,7 +1040,7 @@ const LOGO_CONST="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc
 
 import{initializeApp,deleteApp}from'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
 import{getAuth,signInWithEmailAndPassword,signOut,createUserWithEmailAndPassword,onAuthStateChanged,updatePassword,sendPasswordResetEmail}from'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
-import{getFirestore,initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,getDoc,getDocs,addDoc,query,where,orderBy,serverTimestamp,deleteDoc,updateDoc,runTransaction,getCountFromServer}from'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+import{getDocsFromServer,getFirestore,initializeFirestore,persistentLocalCache,persistentMultipleTabManager,collection,doc,setDoc,getDoc,getDocs,addDoc,query,where,orderBy,serverTimestamp,deleteDoc,updateDoc,runTransaction,getCountFromServer}from'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 import{getStorage,ref as storageRef,uploadBytes,getDownloadURL,deleteObject,listAll,getMetadata}from'https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js';
 
 const FC={apiKey:"AIzaSyAwwO2yLyNVnKMLFfmKKCx64zeh7Tbgrvc",authDomain:"vistoria-cautelar-71f6d.firebaseapp.com",projectId:"vistoria-cautelar-71f6d",storageBucket:"vistoria-cautelar-71f6d.firebasestorage.app",messagingSenderId:"157244396794",appId:"1:157244396794:web:c0b983583939e13e91a543"};
@@ -3056,7 +3062,18 @@ window.showModal=function(id){
 async function getPrestadorByClienteId(clienteId){
   if(!clienteId)return null;
   try{
-    const snap=await getDocs(collection(db,"prestadores"));
+    // Busca primeiro DIRETO no servidor (dados atualizados: logo, assinatura, RT...).
+    // Se não houver conexão em até 6s, usa o cache local do aparelho.
+    let snap;
+    try{
+      snap=await Promise.race([
+        getDocsFromServer(collection(db,"prestadores")),
+        new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),6000))
+      ]);
+    }catch(eSrv){
+      console.warn("Prestadores: usando cache local ("+(eSrv.message||eSrv)+")");
+      snap=await getDocs(collection(db,"prestadores"));
+    }
     let found=null;
     snap.forEach(d=>{
       const p=d.data();
@@ -3081,6 +3098,8 @@ window.editarCliente=async(id)=>{
     document.getElementById("mc-nome").value=c.nome||"";
     document.getElementById("mc-rrt").value=c.rrt||"";
     document.getElementById("mc-resp").value=c.resp||"";
+    document.getElementById("mc-obra").value=c.obra||"";
+    document.getElementById("mc-cnpj").value=c.cnpj||"";
     showModal("modal-cliente");
   }catch(e){alert("Erro ao carregar cliente: "+(e.message||e));}
 };
@@ -3090,7 +3109,7 @@ window.salvarCliente=async()=>{
   const r=document.getElementById("mc-rrt").value.trim();
   if(!n||!r)return alert("Preencha nome e RRT");
   const editId=document.getElementById("mc-edit-id").value;
-  const data={nome:n,rrt:r,resp:document.getElementById("mc-resp").value.trim()};
+  const data={nome:n,rrt:r,resp:document.getElementById("mc-resp").value.trim(),obra:document.getElementById("mc-obra").value.trim(),cnpj:document.getElementById("mc-cnpj").value.trim()};
   try{
     if(editId){
       await updateDoc(doc(db,"clientes",editId),data);
@@ -3113,7 +3132,7 @@ window.salvarCliente=async()=>{
 function _limparModalCliente(){
   document.getElementById("mc-edit-id").value="";
   document.getElementById("mc-titulo").textContent="Novo Cliente";
-  ["mc-nome","mc-rrt","mc-resp"].forEach(id=>document.getElementById(id).value="");
+  ["mc-nome","mc-rrt","mc-resp","mc-obra","mc-cnpj"].forEach(id=>document.getElementById(id).value="");
 }
 
 window.deletarCliente=async id=>{if(!confirm("Excluir?"))return;await deleteDoc(doc(db,"clientes",id));_cacheClientes=null;loadClientes();};
@@ -4058,7 +4077,7 @@ window.abrirRetorno=async(id,v)=>{
   // Configura UI da tela de vistoria
   document.getElementById("v-titulo").textContent=(v.responsavel&&v.responsavel.nome||"Retorno").split(" ")[0];
   const tipoLaudo=v.tipoLaudo||"simplificado";
-  const badgeTipo=tipoLaudo==="completo"?'<span class="badge laudo" style="display:inline-block;margin-bottom:4px">Laudo Completo</span><br>':'';
+  const badgeTipo=_badgeTipoLaudo(tipoLaudo);
   const nomeHtml=v.responsavel&&v.responsavel.nome?("<b>"+v.responsavel.nome+"</b>"):'<span style="color:#888;font-style:italic">Morador não identificado</span>';
   const enderecoTxt=(v.endereco&&v.endereco.rua||"")+", "+(v.endereco&&v.endereco.num||"")+(v.endereco&&v.endereco.comp?" - "+v.endereco.comp:"");
   document.getElementById("v-info").innerHTML=[
@@ -4161,7 +4180,7 @@ window.retomarRascunho=()=>{
   const nome=(v.responsavel&&v.responsavel.nome)||"";
   document.getElementById("v-titulo").textContent=nome?nome.split(" ")[0]:"Vistoria";
   const tipoLaudo=v.tipoLaudo||"completo";
-  const badgeTipo=tipoLaudo==="completo"?'<span class="badge laudo" style="display:inline-block;margin-bottom:4px">Laudo Completo</span><br>':'';
+  const badgeTipo=_badgeTipoLaudo(tipoLaudo);
   const nomeHtml=nome?("<b>"+nome+"</b>"):'<span style="color:#888;font-style:italic">Morador não identificado</span>';
   const enderecoTxt=(v.endereco&&v.endereco.rua||"")+", "+(v.endereco&&v.endereco.num||"")+(v.endereco&&v.endereco.comp?" - "+v.endereco.comp:"");
   document.getElementById("v-info").innerHTML=[
@@ -4501,7 +4520,7 @@ window.criarVistoria=async()=>{
   _patCombinacoes=[];_patCatSelecionada=null;
   window._ultimaVistoriaFinalizada=null;
   document.getElementById("v-titulo").textContent=nome?nome.split(" ")[0]:"Vistoria";
-  const badgeTipo=tipoLaudo==="completo"?'<span class="badge laudo" style="display:inline-block;margin-bottom:4px">Laudo Completo</span><br>':'';
+  const badgeTipo=_badgeTipoLaudo(tipoLaudo);
   const nomeHtml=nome?("<b>"+nome+"</b>"):'<span style="color:#888;font-style:italic">Morador não identificado</span>';
   document.getElementById("v-info").innerHTML=[badgeTipo+nomeHtml,docR?"Doc: "+docR:"",tel?"Tel: "+tel:"",rua+", "+num+(comp?" - "+comp:""),"<span style='color:#aaa;font-size:12px'>Coletor: "+colD.nome+" | RRT: "+clD.rrt+"</span>"].filter(Boolean).join("<br>");
   const sel=document.getElementById("v-ambiente");
@@ -6345,7 +6364,7 @@ async function renderRevisao(){
   h+='<div class="card" style="margin-bottom:10px"><h2 style="margin-bottom:8px">📋 Vistoria</h2>';
   h+='<div style="margin:4px 0"><label style="font-size:12px;color:#888">Coletor</label>'+coletoresHtml+'</div>';
   h+='<p style="margin:6px 0;font-size:13px">Cliente: <strong>'+(v.clienteNome||"—")+'</strong></p>';
-  h+='<p style="margin:6px 0;font-size:13px">Tipo de laudo: <strong>'+((v.tipoLaudo||"simplificado")==="completo"?"Completo":"Simplificado")+'</strong></p>';
+  h+='<p style="margin:6px 0;font-size:13px">Tipo de laudo: <strong>'+_nomeTipoLaudo(v.tipoLaudo||"simplificado")+'</strong></p>';
   h+='<div style="margin:4px 0"><label style="font-size:12px;color:#888">Ocupação</label>'+sel("rev-ocupacao",v.ocupacao,["Residencial","Comercial","Institucional","Religioso","Serviços","Outros"])+'</div>';
   h+='<div style="margin:4px 0"><label style="font-size:12px;color:#888">Tipo de construção</label>'+sel("rev-tipo",v.tipo,["Térrea","Sobrado","Galpão","Soleira Negativa","Outros"])+'</div>';
   if((v.tipoLaudo||"simplificado")==="completo"){
@@ -6678,9 +6697,15 @@ function _sortVistoriasRecente(arr){
   });
 }
 
+function _badgeTipoLaudo(t){
+  if(t==="completo")return '<span class="badge laudo" style="display:inline-block;margin-bottom:4px">Laudo Completo</span><br>';
+  if(t==="nexo")return '<span class="badge laudo" style="display:inline-block;margin-bottom:4px;background:#fef3c7;color:#92400e">Nexo Causal</span><br>';
+  return '';
+}
+function _nomeTipoLaudo(t){return t==="completo"?"Completo":(t==="nexo"?"Nexo Causal":"Simplificado");}
 function _histItemCard(v){
   const div=document.createElement("div");div.className="list-item";div.style.cursor="pointer";
-  const tipoBadge=v.tipoLaudo==="completo"?'<span class="badge laudo" style="margin-right:6px">Completo</span>':'';
+  const tipoBadge=v.tipoLaudo==="completo"?'<span class="badge laudo" style="margin-right:6px">Completo</span>':(v.tipoLaudo==="nexo"?'<span class="badge laudo" style="margin-right:6px;background:#fef3c7;color:#92400e">Nexo</span>':'');
   const statusBadge='<span class="badge '+({concluida:"ok",parcial:"cad",externa:"cad",recusa:"master",ausente:"com"}[v.status]||"ok")+'">'+({"concluida":"Finalizado","parcial":"Parcial","externa":"Externa","recusa":"Recusa","ausente":"Ausente"}[v.status]||"Finalizado")+'</span>';
   const driveBadge=v.driveBackupOk?'<span title="Backup no Drive" style="display:inline-flex;align-items:center;justify-content:center;background:#d1fae5;color:#065f46;border:1px solid #6ee7b7;border-radius:4px;padding:1px 5px;font-size:10px;font-weight:600;margin-right:4px">☁️</span>':'';
   // Hora da finalização (extrai HH:MM do timestamp). Se a vistoria não foi finalizada (pendente),
@@ -6768,30 +6793,33 @@ function abrirDetalheVistoria(id,data){
   // ou no Firestore (vistorias antigas com fotosBase64).
   const btnEdit=document.createElement("button");btnEdit.className="btn";btnEdit.style.cssText="background:#fff7ed;color:#c2410c;border:1px solid #c2410c;margin-bottom:8px";btnEdit.textContent="Editar Fotos";btnEdit.onclick=()=>abrirEditorFotos(id,data);c.appendChild(btnEdit);
   const btnComprov=document.createElement("button");btnComprov.className="btn";btnComprov.style.cssText="background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7;margin-bottom:8px";btnComprov.textContent="Enviar Comprovante";btnComprov.onclick=(ev)=>enviarComprovanteVistoria(id,data,ev);c.appendChild(btnComprov);
-  // Botão alternar tipo de laudo (Completo ↔ Simplificado)
+  // Seletor do tipo de laudo (Simplificado / Completo / Nexo Causal)
   const tipoAtual=data.tipoLaudo||"simplificado";
-  const btnTipo=document.createElement("button");btnTipo.className="btn";
-  btnTipo.style.cssText="background:#f0f4ff;color:#3b5bdb;border:1px solid #748ffc;margin-bottom:8px";
-  btnTipo.textContent=tipoAtual==="completo"?"Converter para Simplificado":"Converter para Completo";
-  btnTipo.onclick=async()=>{
-    const novoTipo=tipoAtual==="completo"?"simplificado":"completo";
-    const msg=tipoAtual==="completo"
-      ?"Converter de Completo para Simplificado?\n\nO PDF será gerado no formato simplificado na próxima vez."
-      :"Converter de Simplificado para Completo?\n\nO PDF será gerado no formato completo na próxima vez.";
-    if(!confirm(msg))return;
-    btnTipo.textContent="Salvando...";btnTipo.disabled=true;
+  const wrapTipo=document.createElement("div");wrapTipo.style.cssText="margin-bottom:8px";
+  wrapTipo.innerHTML='<label style="font-size:12px;color:#666;display:block;margin-bottom:4px">Tipo de laudo</label>';
+  const selTipo=document.createElement("select");
+  selTipo.style.cssText="width:100%;padding:10px;border:1px solid #748ffc;border-radius:8px;font-size:14px;background:#f0f4ff;color:#3b5bdb";
+  [["simplificado","Simplificado"],["completo","Completo"],["nexo","Nexo Causal (Word)"]].forEach(([val,txt])=>{const o=document.createElement("option");o.value=val;o.textContent=txt;selTipo.appendChild(o);});
+  selTipo.value=tipoAtual;
+  selTipo.onchange=async()=>{
+    const novoTipo=selTipo.value;
+    const anterior=data.tipoLaudo||"simplificado";
+    if(novoTipo===anterior)return;
+    if(!confirm("Alterar o tipo de laudo para "+_nomeTipoLaudo(novoTipo)+"?\n\nO documento será gerado nesse formato na próxima vez.")){selTipo.value=anterior;return;}
+    selTipo.disabled=true;
     try{
       await updateDoc(doc(db,"vistorias",id),{tipoLaudo:novoTipo});
       data.tipoLaudo=novoTipo;
-      showToast("Tipo alterado para "+novoTipo+"! Gere o PDF novamente.",3000);
-      // Atualiza o botão
-      btnTipo.textContent=novoTipo==="completo"?"Converter para Simplificado":"Converter para Completo";
+      showToast("Tipo alterado para "+_nomeTipoLaudo(novoTipo)+"! Gere o documento novamente.",3000);
+      if(typeof btnPDF!=="undefined"&&btnPDF)btnPDF.textContent=novoTipo==="nexo"?"Gerar Word Novamente":"Gerar PDF Novamente";
     }catch(e){
+      selTipo.value=anterior;
       alert("Erro ao alterar tipo: "+(e.message||e));
-    }finally{btnTipo.disabled=false;}
+    }finally{selTipo.disabled=false;}
   };
-  c.appendChild(btnTipo);
-  const btnPDF=document.createElement("button");btnPDF.className="btn primary";btnPDF.textContent="Gerar PDF Novamente";btnPDF.onclick=async()=>{
+  wrapTipo.appendChild(selTipo);
+  c.appendChild(wrapTipo);
+  const btnPDF=document.createElement("button");btnPDF.className="btn primary";btnPDF.textContent=(data.tipoLaudo==="nexo")?"Gerar Word Novamente":"Gerar PDF Novamente";btnPDF.onclick=async()=>{
     // Tenta enriquecer data com fotos do IndexedDB antes de chamar regeRarPDF
     let fotos=null;
     try{fotos=await localBuscarFotos(id);}catch(e){}
@@ -6841,7 +6869,7 @@ function abrirDetalheVistoria(id,data){
           });
           if(drFotos&&drFotos.length){dadosCompletos.fotosBase64=drFotos;}
         }catch(eg){console.warn("GDrive fallback fotos:",eg);}
-        btnPDF.textContent="Gerar PDF Novamente";btnPDF.disabled=false;
+        btnPDF.textContent=(data.tipoLaudo==="nexo")?"Gerar Word Novamente":"Gerar PDF Novamente";btnPDF.disabled=false;
       }
     }
     if(!dadosCompletos.fotosBase64||!dadosCompletos.fotosBase64.length){
@@ -6980,7 +7008,7 @@ window.salvarEdicaoResponsavel=async()=>{
     const nomeHtml=r.nome?("<b>"+r.nome+"</b>"):'<span style="color:#888;font-style:italic">Morador não identificado</span>';
     const endTxt=(e.rua||"")+", "+(e.num||"")+(e.comp?" - "+e.comp:"");
     const tipoLaudo=currentVistoria.tipoLaudo||"simplificado";
-    const badgeTipo=tipoLaudo==="completo"?'<span class="badge laudo" style="display:inline-block;margin-bottom:4px">Laudo Completo</span><br>':'';
+    const badgeTipo=_badgeTipoLaudo(tipoLaudo);
     const visitaInfo=currentVistoria._retornoId
       ?'<span style="color:#dc2626;font-size:12px;font-weight:600">↻ Retomada — Visita '+(currentVistoria.visitas||2)+'</span>'
       :'';
@@ -7875,6 +7903,19 @@ window.finalizarVistoria=async()=>{
     // encerramento, anexos I e II) ANTES das páginas de fotos. As páginas de
     // fotos são geradas pelo mesmo loop, com cabeçalho enxuto (_pdfHeaderFotosCompleto).
     const _tipoLaudoPDF=(currentVistoria.tipoLaudo||"simplificado");
+    // === NEXO CAUSAL: gera documento Word (.docx) em vez do PDF ===
+    const _ehNexo=(_tipoLaudoPDF==="nexo");
+    let _docxNexoBlob=null;
+    if(_ehNexo){
+      setStatus("Gerando documento Word...");
+      try{_docxNexoBlob=await gerarDocxNexo(currentVistoria,fotos,prest,assinaturaData);}
+      catch(eDx){
+        console.error("gerarDocxNexo:",eDx);
+        if(window._modoRegerar)throw new Error("Não foi possível gerar o Word: "+(eDx.message||eDx));
+        alert("Não foi possível gerar o documento Word agora:\n\n"+(eDx.message||eDx)+"\n\nA vistoria será salva normalmente. Gere o Word depois pelo Histórico (\"Gerar Word Novamente\").");
+      }
+    }
+    if(!_ehNexo){ // ===== INÍCIO DA MONTAGEM DO PDF (Simplificado / Completo) =====
     if(_tipoLaudoPDF==="completo"){
       setStatus("Gerando capa e anexos...");
       try{
@@ -8225,6 +8266,7 @@ window.finalizarVistoria=async()=>{
     pdf.text((prest&&prest.registroProfissional)||"Responsável Técnico",sigXR+sigW/2,yf+9.5,{align:"center"});
     pdfFooter(pdf,FLPW,FLPH,FLML,FLMR,FLMB,prest);
     } // === fim do bloco simplificado (checklist + conclusão) ===
+    } // ===== FIM DA MONTAGEM DO PDF (pulada no Nexo Causal) =====
 
     // === MODO REGERAR: apenas gerar e baixar o PDF. Sem gravar Firestore, sem ZIP,
     // sem comprovante, sem mexer em fila/localStorage. Restaura fotos originais e termina.
@@ -8239,7 +8281,8 @@ window.finalizarVistoria=async()=>{
       }
       setStatus("Gerando PDF...");
       await yieldThread();
-      await shareOrDownload(pdf.output("blob"),nomeBaseR+".pdf","application/pdf");
+      if(_ehNexo)await shareOrDownload(_docxNexoBlob,nomeBaseR+".docx",MIME_DOCX);
+      else await shareOrDownload(pdf.output("blob"),nomeBaseR+".pdf","application/pdf");
       fotosPendentes=_backupFotos;
       showToast("PDF gerado novamente!",3000);
       return; // não cai no finally do botão porque é regerar — finally do regeRarPDF restaura estado
@@ -8274,8 +8317,8 @@ window.finalizarVistoria=async()=>{
     }
     setStatus("Gerando PDF...");
     await yieldThread();
-    const _pdfBlobGerado=pdf.output("blob");
-    await shareOrDownload(_pdfBlobGerado,nomeBase+".pdf","application/pdf");
+    const _pdfBlobGerado=_ehNexo?_docxNexoBlob:pdf.output("blob");
+    if(_pdfBlobGerado)await shareOrDownload(_pdfBlobGerado,nomeBase+(_ehNexo?".docx":".pdf"),_ehNexo?MIME_DOCX:"application/pdf");
     // Restaurar fotos originais (qualidade máxima) ANTES do ZIP — a recompressão só serve para o PDF
     fotosPendentes=_backupFotos;
 
@@ -9887,11 +9930,349 @@ async function gerarPDFCompletoPaginasContexto(pdf,v,prest,logoPrep,PW,PH,ML,MT,
 
 // ============================================================================
 
+// ============================================================================
+// ===== LAUDO DE NEXO CAUSAL — gera documento Word (.docx) ====================
+// ============================================================================
+// Estrutura conforme modelo "Vistoria de Causalidade": capa; 1. Obra/Responsável/
+// CNPJ/Local; 2. Objetivo; 3. Localização (mapa com área de influência); 4. Metodologia;
+// 5. Fundamentação; 6. Grau de Risco; 7. Análise e Parecer (EM BRANCO — preenchido
+// manualmente no Word); 8. Encerramento + assinaturas; Anexo I (relatório fotográfico).
+// A biblioteca docx (~740KB) só é carregada quando um laudo de Nexo é gerado.
+const MIME_DOCX="application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+let _docxLibPromise=null;
+function carregarDocxLib(){
+  if(window.docx&&window.docx.Document)return Promise.resolve(window.docx);
+  if(_docxLibPromise)return _docxLibPromise;
+  _docxLibPromise=new Promise((res,rej)=>{
+    const sc=document.createElement("script");
+    sc.src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js";
+    sc.onload=()=>{if(window.docx&&window.docx.Document)res(window.docx);else{_docxLibPromise=null;rej(new Error("Gerador de Word não carregou."));}};
+    sc.onerror=()=>{_docxLibPromise=null;rej(new Error("Sem conexão para carregar o gerador de Word. Gere novamente com internet."));};
+    document.head.appendChild(sc);
+  });
+  return _docxLibPromise;
+}
+// dataUrl → {bytes,w,h}; recomprime fotos (JPEG) e mantém PNG (assinaturas com transparência)
+function _imgParaDocx(dataUrl,maxPx,manterPng){
+  return new Promise(res=>{
+    if(!dataUrl||typeof dataUrl!=="string"||dataUrl.length<50){res(null);return;}
+    const im=new Image();
+    im.onload=()=>{
+      try{
+        const sc=Math.min(1,(maxPx||1400)/Math.max(im.naturalWidth,im.naturalHeight));
+        const w=Math.max(1,Math.round(im.naturalWidth*sc)),h=Math.max(1,Math.round(im.naturalHeight*sc));
+        const cv=document.createElement("canvas");cv.width=w;cv.height=h;
+        const ctx=cv.getContext("2d");
+        if(!manterPng){ctx.fillStyle="#fff";ctx.fillRect(0,0,w,h);}
+        ctx.drawImage(im,0,0,w,h);
+        const out=manterPng?cv.toDataURL("image/png"):cv.toDataURL("image/jpeg",0.82);
+        const b64=out.split(",")[1];const bin=atob(b64);
+        const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+        res({bytes,w,h});
+      }catch(e){console.warn("_imgParaDocx:",e);res(null);}
+    };
+    im.onerror=()=>res(null);
+    im.src=dataUrl;
+  });
+}
+// Encaixa (w,h) numa caixa em mm e devolve em pixels (96 dpi) para o ImageRun
+function _fitDocx(w,h,boxWmm,boxHmm){
+  const pxmm=96/25.4;
+  let ww=boxWmm,hh=ww*h/w;
+  if(hh>boxHmm){hh=boxHmm;ww=hh*w/h;}
+  return {width:Math.round(ww*pxmm),height:Math.round(hh*pxmm)};
+}
+async function _clienteDoc(clienteId){
+  if(!clienteId)return {};
+  try{
+    const sn=await Promise.race([getDoc(doc(db,"clientes",clienteId)),new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),6000))]);
+    if(sn&&sn.exists())return sn.data()||{};
+  }catch(_){}
+  const cc=(_cacheClientes||[]).find(c=>c.id===clienteId);
+  return cc||{};
+}
+
+// Desenha uma página de fotos com a MESMA geometria do PDF do laudo completo
+// (finalizarVistoria + pdfPar + _pdfHeaderFotosCompleto). Coordenadas em mm a partir do
+// canto superior esquerdo da área útil (ML,MT). Retorna {bytes,w,h} (JPEG).
+async function _renderPaginaFotosCompleto(fotosPag,isPrimeira,dataVist,numInicial){
+  const CW=184.6,AREA_H=257.6,LEGH=8,PAD=2,K=8; // K = px por mm (~203 dpi)
+  const cv=document.createElement("canvas");cv.width=Math.round(CW*K);cv.height=Math.round(AREA_H*K);
+  const ctx=cv.getContext("2d");
+  ctx.fillStyle="#fff";ctx.fillRect(0,0,cv.width,cv.height);
+  const mm=v=>v*K;
+  const ln=(x1,y1,x2,y2,lw)=>{ctx.lineWidth=mm(lw||0.2);ctx.strokeStyle="#000";ctx.beginPath();ctx.moveTo(mm(x1),mm(y1));ctx.lineTo(mm(x2),mm(y2));ctx.stroke();};
+  const rect=(x,y,w,h,lw)=>{ctx.lineWidth=mm(lw||0.2);ctx.strokeStyle="#000";ctx.strokeRect(mm(x),mm(y),mm(w),mm(h));};
+  const fonte=(pt,bold)=>{ctx.font=(bold?"bold ":"")+(pt*0.3528*K)+"px Helvetica, Arial, sans-serif";};
+  const corta=(txt,maxMm)=>{txt=String(txt||"");if(ctx.measureText(txt).width<=mm(maxMm))return txt;while(txt.length>1&&ctx.measureText(txt+"…").width>mm(maxMm))txt=txt.slice(0,-1);return txt+"…";};
+  const texto=(t,x,y,al)=>{ctx.fillStyle="#000";ctx.textAlign=al||"left";ctx.textBaseline="alphabetic";ctx.fillText(t,mm(x),mm(y));};
+  const carregar=src=>new Promise(res=>{const im=new Image();im.onload=()=>res(im);im.onerror=()=>res(null);im.src=src;});
+  const imgs=[];for(const f of fotosPag)imgs.push(await carregar(f.dataUrl));
+  const foto=(im,x,y,boxW,boxH)=>{
+    if(!im)return;
+    const sc=Math.min((boxW-PAD*2)/im.naturalWidth,(boxH-PAD*2)/im.naturalHeight);
+    const fw=Math.round(im.naturalWidth*sc),fh=Math.round(im.naturalHeight*sc);
+    const xo=Math.round((boxW-fw)/2),yo=Math.round((boxH-fh)/2);
+    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
+    ctx.drawImage(im,mm(x+xo),mm(y+yo),mm(fw),mm(fh));
+  };
+  const legenda=(f,n,cx,y,larg,ptNum,ptLeg,yNum,yLeg,rotuloFixo,fallback)=>{
+    fonte(ptNum,true);texto(rotuloFixo||("Foto "+String(n).padStart(2,"0")),cx,y+yNum,"center");
+    fonte(ptLeg,false);texto(corta(_legendaFotoParaPDF(f,fallback),larg-2),cx,y+yLeg,"center");
+  };
+  // Barra Local | Data (8mm)
+  const locais=[...new Set(fotosPag.map(f=>f.ambiente).filter(Boolean))].join(" / ");
+  rect(0,0,CW,8,0.3);ln(CW*0.7,0,CW*0.7,8,0.3);
+  fonte(9,true);texto("Local: ",2,5.3);fonte(9,false);texto(corta(locais,CW*0.7-14),12,5.3);
+  fonte(9,true);texto("Data: ",CW*0.7+2,5.3);fonte(9,false);texto(dataVist||"",CW*0.7+12,5.3);
+  let y=8;
+  const totalH=AREA_H-8;
+  const FPL=(CW-1)/2,FPR=(CW-1)/2;
+  const par=(lista,ims,startIdx,count,FPH,num)=>{
+    if(count===1){
+      const isLastSolo=true;const W=isLastSolo?CW:FPL;const fx=(CW-W)/2;
+      rect(fx,y,W,FPH);foto(ims[startIdx],fx,y,W,FPH);
+      ln(fx,y+FPH+LEGH,fx+W,y+FPH+LEGH);ln(fx,y+FPH,fx,y+FPH+LEGH);ln(fx+W,y+FPH,fx+W,y+FPH+LEGH);
+      legenda(lista[startIdx],num,fx+W/2,y+FPH,W,8,7.5,3.2,6.8);
+    }else{
+      rect(0,y,CW,FPH+LEGH);ln(FPL,y,FPL,y+FPH+LEGH);ln(0,y+FPH,CW,y+FPH);
+      for(let k=0;k<2;k++){
+        const fw_k=k===0?FPL:FPR;const fx=k===0?0:FPL+1;
+        foto(ims[startIdx+k],fx,y,fw_k,FPH);
+        legenda(lista[startIdx+k],num+k,fx+fw_k/2,y+FPH,fw_k,8,7.5,3.2,6.8);
+      }
+    }
+  };
+  let num=numInicial||1;
+  if(isPrimeira&&fotosPag.length){
+    const totalImgH=totalH-3*LEGH;
+    const im0=imgs[0];
+    const F01H_nat=im0?Math.floor(im0.naturalHeight*(CW-3)/im0.naturalWidth)+3:60;
+    const F01H=Math.max(40,Math.min(Math.floor(totalImgH*0.40),F01H_nat));
+    const FPH=Math.floor((totalImgH-F01H)/2);
+    rect(0,y,CW,F01H);
+    if(im0){
+      const sc=Math.min((CW-3)/im0.naturalWidth,(F01H-3)/im0.naturalHeight);
+      const fw=Math.round(im0.naturalWidth*sc),fh=Math.round(im0.naturalHeight*sc);
+      ctx.drawImage(im0,mm(Math.round((CW-fw)/2)),mm(y+Math.round((F01H-fh)/2)),mm(fw),mm(fh));
+    }
+    ln(0,y+F01H,CW,y+F01H);ln(0,y+F01H+LEGH,CW,y+F01H+LEGH);ln(0,y+F01H,0,y+F01H+LEGH);ln(CW,y+F01H,CW,y+F01H+LEGH);
+    legenda(fotosPag[0],num,CW/2,y+F01H,CW,9,8.5,3,6.8,fotosPag[0].numero||"Foto 01",fotosPag[0].ambiente||"Fachada");
+    num++;y+=F01H+LEGH;
+    const resto=fotosPag.slice(1),imsR=imgs.slice(1);
+    for(let i=0;i<resto.length;i+=2){const c=Math.min(2,resto.length-i);par(resto,imsR,i,c,FPH,num);num+=c;y+=FPH+LEGH;}
+  }else{
+    const FPH=Math.floor((totalH-3*LEGH)/3);
+    for(let i=0;i<fotosPag.length;i+=2){const c=Math.min(2,fotosPag.length-i);par(fotosPag,imgs,i,c,FPH,num);num+=c;y+=FPH+LEGH;}
+  }
+  const out=cv.toDataURL("image/jpeg",0.88);
+  const bin=atob(out.split(",")[1]);const bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+  return {bytes,w:cv.width,h:cv.height};
+}
+
+async function gerarDocxNexo(v,fotos,prest,assinaturaMorador){
+  const D=await carregarDocxLib();
+  const {Document,Packer,Paragraph,TextRun,ImageRun,Table,TableRow,TableCell,WidthType,AlignmentType,
+    BorderStyle,Header,Footer,PageNumber,TabStopType,TableLayoutType,VerticalAlign}=D;
+  const FONT="Arial";
+  const TW=9637; // largura útil (twips) = 170mm
+  const IND=851; // recuo do texto após o número da seção (1,5cm)
+  const T=(text,o)=>new TextRun({text:text==null?"":String(text),font:FONT,size:(o&&o.size)||21,bold:!!(o&&o.bold),italics:!!(o&&o.italics),highlight:o&&o.hl});
+  const PH=(txt)=>T(txt,{hl:"yellow"}); // placeholder a preencher no Word
+  const P=(runs,o)=>new Paragraph({children:Array.isArray(runs)?runs:[runs],alignment:(o&&o.align)||AlignmentType.JUSTIFIED,
+    spacing:{before:(o&&o.before)||0,after:(o&&o.after!=null)?o.after:120,line:(o&&o.line)||300,lineRule:"auto"},
+    indent:(o&&o.indent)||{left:IND},keepNext:!!(o&&o.keepNext),pageBreakBefore:!!(o&&o.pageBreakBefore)});
+  const secao=(num,titulo,resto,quebra)=>new Paragraph({pageBreakBefore:!!quebra,
+    children:[T(num+".",{bold:true,size:24}),new TextRun({text:"\t",font:FONT}),T(titulo,{bold:true,size:24})].concat(resto?[T(resto,{size:24})]:[]),
+    tabStops:[{type:TabStopType.LEFT,position:IND}],indent:{left:IND,hanging:IND},spacing:{before:320,after:160},keepNext:true});
+  const sub=(titulo)=>P([T(titulo,{bold:true})],{before:200,after:60,keepNext:true});
+  const seta=(rotulo,texto)=>P([T("→ "),T(rotulo,{bold:true}),T(" » "+texto)],{after:80});
+
+  // ---- Dados ----
+  const cli=await _clienteDoc(v.clienteId);
+  const e=v.endereco||{};
+  const cidade=(e.cidade||"São Paulo").toString();
+  const dataExt=v.dataCompleta||v.data||"";
+  const localTxt=[(e.rua||"")+(e.num?", "+e.num:""),e.comp,e.bairro,cidade+(e.uf?" – "+e.uf:"")].filter(x=>x&&String(x).trim()).join(" – ");
+  const pNome=(prest&&prest.nome)||"";
+  const r=v.responsavel||{};
+
+  // ---- Mapa da área de influência ----
+  let mapaImg=null;
+  try{
+    const g=v.gps||{};const lat=g.lat,lon=g.lng||g.lon;
+    if(lat&&lon){
+      const m=await baixarMapaOSM(lat,lon,null,null,{zoom:17,modo:"circulo",recorteH:400});
+      if(m)mapaImg=await _imgParaDocx(m.dataUrl,1200,false);
+    }
+  }catch(eMap){console.warn("Mapa nexo:",eMap);}
+
+  // ================= CORPO =================
+  const corpo=[];
+  // 1. OBRA
+  corpo.push(new Paragraph({children:[T("1.",{bold:true,size:24}),new TextRun({text:"\t",font:FONT}),T("OBRA: ",{bold:true,size:24}),cli.obra?T(cli.obra,{size:24}):PH("[preencher a obra no cadastro do cliente]")],
+    tabStops:[{type:TabStopType.LEFT,position:IND}],indent:{left:IND,hanging:IND},spacing:{before:120,after:160}}));
+  corpo.push(P([T("RESPONSÁVEL: ",{bold:true}),T(v.clienteNome||cli.nome||"")],{after:40}));
+  corpo.push(P([T("CNPJ: ",{bold:true}),cli.cnpj?T(cli.cnpj):PH("[preencher o CNPJ no cadastro do cliente]")],{after:40}));
+  corpo.push(P([T("LOCAL: ",{bold:true}),T(localTxt+".")],{after:120,align:AlignmentType.LEFT}));
+  // 2. OBJETIVO
+  corpo.push(secao("2","OBJETIVO:"));
+  corpo.push(P(T("O presente relatório tem por objetivo verificar as condições construtivas e o estado de conservação do imóvel, identificando eventuais manifestações patológicas e possíveis mecanismos de origem, bem como analisar a existência de nexo causal entre tais ocorrências e atividades de engenharia executadas no entorno, quando aplicável.")));
+  // 3. LOCALIZAÇÃO
+  corpo.push(secao("3","LOCALIZAÇÃO:"));
+  corpo.push(P(T("O imóvel em questão vistoriado encontra-se localizado em área de influência, conforme levantamento abaixo:"),{after:240}));
+  corpo.push(new Paragraph({children:[T("Mapa 1: ",{bold:true,size:18}),T("Mapa de localização da área de influência.",{size:18})],spacing:{after:60},keepNext:true}));
+  if(mapaImg){
+    corpo.push(new Paragraph({alignment:AlignmentType.CENTER,children:[new ImageRun({data:mapaImg.bytes,transformation:_fitDocx(mapaImg.w,mapaImg.h,170,95)})]}));
+  }else{
+    corpo.push(P(PH("[Inserir mapa da área de influência — vistoria sem coordenadas GPS]"),{indent:{left:0}}));
+  }
+  // 4. METODOLOGIA
+  corpo.push(new Paragraph({children:[],pageBreakBefore:true,spacing:{after:0}}));
+  corpo.push(secao("4","METODOLOGIA:"));
+  corpo.push(P([T("Conforme disposto na "),T("ABNT NBR 13752",{bold:true}),T(" da Associação Brasileira de Normas Técnicas, a metodologia adotada fundamenta-se em um processo investigativo tecnicamente estruturado para análise de manifestações patológicas e verificação de possíveis nexos causais, sendo desenvolvida a partir das etapas descritas a seguir, em consonância com os critérios estabelecidos pelas "),T("ABNT NBR 15575",{bold:true}),T(" — Edificações habitacionais — Desempenho e "),T("ABNT NBR 5674",{bold:true}),T(" — Manutenção de edificações — Procedimento, no que couber à natureza da análise.")]));
+  const etapa=(tit,txt)=>{corpo.push(P(T(tit,{bold:true}),{before:200,after:40,indent:{left:IND*2},keepNext:true}));corpo.push(P([T("→  "+txt)],{after:80}));};
+  etapa("ANAMNESE","Levantamento do histórico do imóvel e da cronologia dos eventos relatados, incluindo informações fornecidas pelos responsáveis, usuários e documentação técnica disponível, quando existente.");
+  corpo.push(P(T("VISTORIA DE CONSTATAÇÃO",{bold:true}),{before:200,after:40,indent:{left:IND*2},keepNext:true}));
+  corpo.push(P([T("→  Inspeção técnica realizada "),T("in loco",{italics:true}),T(", com o objetivo de identificar, descrever e registrar as condições construtivas do imóvel, seus elementos constituintes e eventuais manifestações patológicas aparentes.")],{after:80}));
+  etapa("ANÁLISE TÉCNICA COMPARATIVA","Avaliação do estado atual do imóvel à luz de registros técnicos disponíveis, tais como projetos, relatórios anteriores, laudos, registros fotográficos e, quando existente, vistoria cautelar prévia, visando identificar o surgimento de novos danos ou o agravamento de patologias preexistentes.");
+  etapa("ANÁLISE DE CAUSALIDADE","Desenvolvimento de raciocínio técnico fundamentado, considerando mecanismos de degradação, características das manifestações patológicas, condições construtivas e interferências externas, com o objetivo de verificar a existência ou não de nexo causal entre eventuais agentes externos — como atividades de engenharia no entorno — e o objeto analisado.");
+  // 5. FUNDAMENTAÇÃO
+  corpo.push(secao("5","FUNDAMENTAÇÃO TÉCNICA E DEFINIÇÕES:"));
+  corpo.push(P(T("A classificação das ocorrências observadas neste relatório segue definições técnicas consagradas na engenharia diagnóstica e pericial, com a finalidade de subsidiar a correta apuração de responsabilidades:"),{after:160}));
+  seta("Anomalia Endógena","Irregularidade originada no próprio processo construtivo da edificação, associada a falhas de projeto, especificação de materiais, métodos executivos ou execução original.");
+  seta("Anomalia Exógena","Irregularidade decorrente da atuação de agentes externos à edificação, incluindo interferências provocadas por terceiros, tais como vibrações, impactos ou sobrecargas provenientes de obras ou atividades no entorno.");
+  seta("Anomalia Funcional","Irregularidade resultante do envelhecimento natural dos sistemas construtivos, do término da vida útil prevista ou da ausência de manutenção adequada.");
+  seta("Vício","Anomalia que compromete o desempenho do sistema construtivo ou o torna inadequado ao fim a que se destina.");
+  seta("Defeito","Vício de maior gravidade que compromete a solidez, a estabilidade ou a segurança da edificação, representando potencial risco à integridade física, à saúde ou à segurança dos usuários.");
+  seta("Avaria","Estrago físico localizado, ocasionado por agente externo identificável.");
+  seta("Dano","Prejuízo material ou funcional causado a outrem em decorrência da ocorrência de vícios, defeitos ou avarias.");
+  // 6. GRAU DE RISCO
+  corpo.push(secao("6","CLASSIFICAÇÃO DE GRAU DE RISCO"));
+  corpo.push(P([T("O imóvel é classificado quanto ao seu "),T("Grau de Risco",{bold:true}),T(", considerando o impacto das ocorrências identificadas sobre o desempenho, a funcionalidade e a segurança da edificação, conforme os seguintes níveis:")],{after:200}));
+  corpo.push(P([T("Risco Mínimo (Impacto Recuperável)",{bold:true}),T(" - Ocorrências que resultam em pequenas perdas de caráter estético ou de desempenho, sem comprometer a segurança dos usuários ou a integridade dos sistemas construtivos.")],{after:60}));
+  corpo.push(P([T("Risco Regular (Impacto Parcialmente Recuperável)",{bold:true}),T(" - Ocorrências que ocasionam perda parcial de funcionalidade ou desempenho de sistemas construtivos, sem prejuízo imediato à operação direta ou à segurança da edificação.")],{after:60}));
+  corpo.push(P([T("Risco Crítico (Impacto Irrecuperável)",{bold:true}),T(" - Ocorrências que comprometem a saúde, a solidez, a estabilidade ou a segurança da edificação, exigindo a adoção de medidas corretivas imediatas.")]));
+  // 7. ANÁLISE E PARECER (em branco — preenchido no Word)
+  corpo.push(secao("7","ANÁLISE E PARECER TÉCNICO:"));
+  corpo.push(P([T("A presente análise técnica fundamenta-se na inspeção pericial realizada em "+dataExt+", confrontando-a com os registros do estado de conservação de "),PH("[data da vistoria cautelar — marco zero]"),T(".")],{after:200}));
+  corpo.push(sub("7.1. Diagnóstico e Comparação das Manifestações Patológicas"));
+  corpo.push(P(PH("[preencher]")));
+  // Apoio: manifestações registradas em campo (dados reais do app — apagar após redigir)
+  try{
+    const fobj={};(fotos||[]).forEach((f,i)=>{if(f)fobj["f"+i]=f;});
+    const grupos=_agruparPatologiasPorAmbiente(fobj);
+    if(grupos.length){
+      corpo.push(P(T("[Apoio — manifestações registradas em campo. Apague este bloco após redigir:]",{size:18,hl:"lightGray"}),{after:20}));
+      grupos.forEach(g=>corpo.push(P([T("• "+g.ambiente+": ",{bold:true,size:18,hl:"lightGray"}),T(g.descricao,{size:18,hl:"lightGray"})],{after:20})));
+    }
+  }catch(_){}
+  corpo.push(sub("7.2. Fundamentação Técnica e Classificação dos Danos"));
+  corpo.push(P([T("Conforme a "),T("ABNT NBR 13752",{bold:true}),T(", as ocorrências são classificadas para fins de apuração de responsabilidades:")],{after:60}));
+  corpo.push(P([T("• "),PH("[Classificação — Endógena / Exógena / Funcional]"),T(": "),PH("[preencher]")],{after:40}));
+  corpo.push(P([T("• "),T("Grau de Risco: ",{bold:true}),PH("[MÍNIMO / REGULAR / CRÍTICO]"),T(". "),PH("[preencher]")]));
+  corpo.push(sub("7.3. Análise do Nexo de Causalidade"));
+  corpo.push(P(PH("[preencher]")));
+  corpo.push(sub("7.4. Conclusão Final"));
+  corpo.push(P(PH("[preencher]")));
+  // 8. ENCERRAMENTO
+  corpo.push(secao("8","ENCERRAMENTO:",null,true));
+  corpo.push(P(T("O presente Laudo de Vistoria de Causalidade possui numeração impressa em suas folhas e somente no anverso e esta última datada e assinada."),{after:60}));
+  corpo.push(P(T("Declaramos para os devidos fins, que a "+(pNome||"empresa responsável")+" não tem nenhum vínculo com os proprietários dos bens inspecionados, inexistindo, portanto, interesse pessoal, comercial ou financeiro nas recomendações ou valores resultantes deste laudo."),{after:200}));
+  corpo.push(P([T("Este documento foi elaborado "),T("exclusivamente com base em inspeção visual",{bold:true}),T(", não abrangendo a realização de ensaios, testes destrutivos ou análises laboratoriais, não substituindo perícia judicial, tampouco esgotando a totalidade das análises técnicas possíveis, e não implicando reconhecimento de responsabilidade civil.")],{after:200}));
+  corpo.push(P(T("Fazem parte deste laudo o seguinte anexo:"),{after:300}));
+  corpo.push(P(T("ANEXO I – Relatório fotográfico do imóvel vistoriado",{size:23}),{after:500,align:AlignmentType.LEFT}));
+  corpo.push(P(T(cidade+", "+dataExt+".",{size:23}),{after:900,align:AlignmentType.LEFT,keepNext:true}));
+  // Assinaturas: morador (esquerda) + responsável técnico do prestador vinculado (direita)
+  const semBorda={style:BorderStyle.NONE,size:0,color:"FFFFFF"};
+  const linhaTopo={top:{style:BorderStyle.SINGLE,size:6,color:"000000",space:2}};
+  const imgMor=(assinaturaMorador&&assinaturaMorador!=="RECUSOU")?await _imgParaDocx(assinaturaMorador,600,true):null;
+  const rtImgRaw=_assinRTDoPrestador(prest);
+  const imgRT=rtImgRaw?await _imgParaDocx(rtImgRaw.dataUrl,800,true):null;
+  const celAss=(img,linhas,recusou)=>{
+    const filhos=[];
+    if(img)filhos.push(new Paragraph({alignment:AlignmentType.CENTER,spacing:{after:0},children:[new ImageRun({data:img.bytes,transformation:_fitDocx(img.w,img.h,55,18)})]}));
+    else if(recusou)filhos.push(new Paragraph({alignment:AlignmentType.CENTER,spacing:{after:0},children:[T("Responsável se recusou a assinar",{italics:true,size:16})]}));
+    else filhos.push(new Paragraph({spacing:{before:900,after:0},children:[]}));
+    linhas.forEach((ln,i)=>filhos.push(new Paragraph({alignment:AlignmentType.CENTER,spacing:{after:0},border:i===0?linhaTopo:undefined,children:[T(ln.t,{bold:!!ln.b,size:ln.s||18})]})));
+    return new TableCell({children:filhos,verticalAlign:VerticalAlign.BOTTOM,width:{size:4818,type:WidthType.DXA},margins:{left:200,right:200},
+      borders:{top:semBorda,bottom:semBorda,left:semBorda,right:semBorda}});
+  };
+  corpo.push(new Table({width:{size:TW,type:WidthType.DXA},columnWidths:[4818,4819],layout:TableLayoutType.FIXED,
+    borders:{top:semBorda,bottom:semBorda,left:semBorda,right:semBorda,insideHorizontal:semBorda,insideVertical:semBorda},
+    rows:[new TableRow({cantSplit:true,children:[
+      celAss(imgMor,[{t:r.nome||"",b:true},{t:"Responsável pelo Imóvel",s:16}],assinaturaMorador==="RECUSOU"),
+      celAss(imgRT,[{t:(prest&&prest.responsavelTecnico)||"",b:true},{t:(prest&&prest.registroProfissional)||"",s:16},{t:"Responsável Técnico",s:16}],false)
+    ]})]}));
+
+  // ---- ANEXO I: capa ----
+  corpo.push(new Paragraph({pageBreakBefore:true,spacing:{after:0},children:[]}));
+  corpo.push(new Paragraph({alignment:AlignmentType.CENTER,spacing:{before:5400,after:200},children:[T("- ANEXO I -",{size:30})]}));
+  corpo.push(new Paragraph({alignment:AlignmentType.CENTER,children:[T("RELATÓRIO FOTOGRÁFICO DO IMÓVEL",{size:30})]}));
+
+  // ---- ANEXO I: páginas de fotos — desenhadas com a MESMA geometria do PDF do laudo completo ----
+  // (barra Local|Data, fachada em largura total + pares, legendas 8mm). Cada página vira uma
+  // imagem do tamanho exato da área útil do completo (184,6 x 257,6 mm) numa seção própria.
+  const lista=(fotos||[]).filter(f=>f&&f.dataUrl);
+  const paginasFotos=[];
+  if(lista.length){
+    const grupos=[{fotos:lista.slice(0,5),isPrimeira:true}];
+    for(let i=5;i<lista.length;i+=6)grupos.push({fotos:lista.slice(i,i+6),isPrimeira:false});
+    let numFoto=1;
+    for(const g of grupos){
+      const img=await _renderPaginaFotosCompleto(g.fotos,g.isPrimeira,v.data||"",numFoto);
+      numFoto+=g.fotos.length;
+      if(img)paginasFotos.push(img);
+    }
+  }
+
+  // ================= DOCUMENTO =================
+  const pagina={size:{width:11906,height:16838},margin:{top:1418,bottom:1134,left:1418,right:851,header:567,footer:454}};
+  const header=new Header({children:[new Paragraph({alignment:AlignmentType.RIGHT,children:[T("VISTORIA DE CAUSALIDADE",{bold:true,size:19})]})]});
+  const footer=new Footer({children:[
+    new Paragraph({border:{top:{style:BorderStyle.SINGLE,size:6,color:"000000",space:1}},tabStops:[{type:TabStopType.RIGHT,position:TW}],spacing:{after:0},
+      children:[T((pNome||"").toUpperCase(),{bold:true,size:16}),new TextRun({children:["\tpág. ",PageNumber.CURRENT," de ",PageNumber.TOTAL_PAGES],font:FONT,size:16})]}),
+    new Paragraph({spacing:{after:0},children:[T((prest&&prest.endereco)||"",{size:14})]}),
+    new Paragraph({spacing:{after:0},children:[T(((prest&&prest.cnpj)?"CNPJ: "+prest.cnpj:"")+((prest&&prest.email)?"  "+prest.email:""),{size:14})]})
+  ]});
+  const capa=[
+    new Paragraph({spacing:{before:9200,after:0},indent:{left:3700},children:[T("VISTORIA DE CAUSALIDADE",{bold:true,size:32})]}),
+    new Paragraph({spacing:{before:3600},alignment:AlignmentType.RIGHT,children:[T(cidade+", "+dataExt+".",{size:21})]})
+  ];
+  const secoes=[
+    {properties:{page:pagina},children:capa},
+    {properties:{page:pagina},headers:{default:header},footers:{default:footer},children:corpo}
+  ];
+  if(paginasFotos.length){
+    const TWF=10466; // 184,6mm — mesma largura útil do completo
+    const paginaFotos={size:{width:11906,height:16838},margin:{top:720,bottom:1378,left:720,right:720,header:360,footer:454}};
+    const footerFotos=new Footer({children:[
+      new Paragraph({border:{top:{style:BorderStyle.SINGLE,size:6,color:"000000",space:1}},tabStops:[{type:TabStopType.RIGHT,position:TWF}],spacing:{after:0},
+        children:[T((pNome||"").toUpperCase(),{bold:true,size:16}),new TextRun({children:["\tpág. ",PageNumber.CURRENT," de ",PageNumber.TOTAL_PAGES],font:FONT,size:16})]}),
+      new Paragraph({spacing:{after:0},children:[T((prest&&prest.endereco)||"",{size:14})]}),
+      new Paragraph({spacing:{after:0},children:[T(((prest&&prest.cnpj)?"CNPJ: "+prest.cnpj:"")+((prest&&prest.email)?"  "+prest.email:""),{size:14})]})
+    ]});
+    const pxmm=96/25.4;
+    const filhosFotos=paginasFotos.map((img,k)=>new Paragraph({pageBreakBefore:k>0,spacing:{before:0,after:0,line:240,lineRule:"auto"},
+      children:[new ImageRun({data:img.bytes,transformation:{width:Math.round(184.6*pxmm),height:Math.round(257.6*pxmm)}})]}));
+    secoes.push({properties:{page:paginaFotos},headers:{default:new Header({children:[new Paragraph({children:[]})]})},footers:{default:footerFotos},children:filhosFotos});
+  }
+  const docx=new Document({
+    creator:pNome||"Vistoria Cautelar",title:"Vistoria de Causalidade",
+    styles:{default:{document:{run:{font:FONT,size:21}}}},
+    sections:secoes
+  });
+  const blob=await Packer.toBlob(docx);
+  return new Blob([blob],{type:MIME_DOCX});
+}
+
 // Versão com 2 camadas Esri: imagery + Boundaries_and_Places (nomes de ruas/bairros sobrepostos).
 // Retorna {dataUrl, w, h} ou null em caso de tainted canvas/CORS.
-async function baixarMapaOSM(lat,lon,larguraPx,alturaPx){
+async function baixarMapaOSM(lat,lon,larguraPx,alturaPx,opts){
   if(!lat||!lon)return null;
-  const ZOOM=19;
+  opts=opts||{};
+  const ZOOM=opts.zoom||19;
   const n=Math.pow(2,ZOOM);
   const latRad=lat*Math.PI/180;
   const xTileF=((lon+180)/360)*n;
@@ -9931,6 +10312,20 @@ async function baixarMapaOSM(lat,lon,larguraPx,alturaPx){
     ref.forEach(r=>{if(r)ctx.drawImage(r.img,r.px,r.py);});
   }catch(e){console.warn("Erro nas camadas Esri:",e);}
   const cx=TILE+xPx,cy=TILE+yPx;
+  // === MODO CÍRCULO (laudo de Nexo Causal): círculo vermelho da área de influência, recorte panorâmico ===
+  if(opts.modo==="circulo"){
+    const H=Math.min(canvasFinal.height,opts.recorteH||400),W=canvasFinal.width;
+    const top=Math.max(0,Math.min(canvasFinal.height-H,Math.round(cy-H/2)));
+    const cv2=document.createElement("canvas");cv2.width=W;cv2.height=H;
+    const c2=cv2.getContext("2d");
+    c2.drawImage(canvasFinal,0,top,W,H,0,0,W,H);
+    c2.beginPath();c2.arc(cx,cy-top,Math.round(H*0.47),0,Math.PI*2);
+    c2.strokeStyle="#e11d24";c2.lineWidth=4;c2.stroke();
+    c2.fillStyle="rgba(0,0,0,0.6)";c2.fillRect(W-140,H-16,138,14);
+    c2.fillStyle="#fff";c2.font="10px sans-serif";c2.fillText("© Esri, Maxar, Earthstar",W-137,H-5);
+    try{return {dataUrl:cv2.toDataURL("image/jpeg",0.88),w:W,h:H};}
+    catch(e){console.warn("toDataURL falhou (canvas tainted):",e);return null;}
+  }
   // Pin estilo Google Maps — gota invertida, 100% bezier, proporcional à imagem
   const baseRef=Math.min(canvasFinal.width,canvasFinal.height);
   const S=Math.round(baseRef*0.07);   // escala base (~54px em 768)
@@ -10507,7 +10902,7 @@ async function gdriveQueueAdd(vistoriaId,vDoc,pdfBlob,nomeBase){
     let pdfData=null;
     if(pdfBlob){pdfData=await pdfBlob.arrayBuffer();}
     tx.objectStore(GDRIVE_QUEUE_STORE).put({
-      vistoriaId,vDoc,pdfData,nomeBase,
+      vistoriaId,vDoc,pdfData,nomeBase,pdfType:(pdfBlob&&pdfBlob.type)||"application/pdf",
       createdAt:Date.now()
     });
     await new Promise((res,rej)=>{tx.oncomplete=res;tx.onerror=rej;});
@@ -10676,7 +11071,8 @@ async function gdrive_uploadVistoria(vDoc,pdfBlob,fotosMap,nomeBase,opts){
     const vistId=await gdrive_findOrCreateFolder(token,pastaVistoria,coletorDir);
     onProgress({etapa:"pdf",atual:1,total:1});
     if(pdfBlob){
-      await gdrive_uploadFile(token,(nomeBase||"Laudo")+".pdf",pdfBlob,vistId);
+      const _extDoc=(pdfBlob.type&&pdfBlob.type.indexOf("wordprocessingml")>=0)?".docx":".pdf";
+      await gdrive_uploadFile(token,(nomeBase||"Laudo")+_extDoc,pdfBlob,vistId);
     }
     let qtdFotos=0;
     if(fotosMap&&Object.keys(fotosMap).length>0){
@@ -10758,7 +11154,7 @@ async function gdrive_processQueue(){
         // Reconstituir PDF blob se disponível
         let pdfBlob=null;
         if(item.pdfData){
-          pdfBlob=new Blob([item.pdfData],{type:"application/pdf"});
+          pdfBlob=new Blob([item.pdfData],{type:item.pdfType||"application/pdf"});
         }
         await gdrive_uploadVistoria(item.vDoc,pdfBlob,fotosMap,item.nomeBase,{_fromQueue:true});
         await gdriveQueueRemove(item.id);
