@@ -838,6 +838,22 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;
         <div class="field"><label>Inscrição imobiliária (IPTU)</label><input type="text" id="tap-doc-insc"></div>
       </div>
     </div>
+    <div class="card"><h2>Fotos do local da obra</h2>
+      <p style="font-size:12px;color:#888;margin-bottom:10px">Fotos limpas, <b>sem setas</b>. Da rua e de onde a obra vai passar — dentro do imóvel, ou na rua mostrando a proximidade com a construção. Não precisa medir: a foto é que mostra.</p>
+      <div class="field"><label>O que a foto mostra</label><input type="text" id="tap-obra-desc" placeholder="Toque numa sugestão ou escreva"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
+        <button type="button" class="btn small" onclick="tapDescObra('Vista da rua')">Vista da rua</button>
+        <button type="button" class="btn small" onclick="tapDescObra('Passagem da obra dentro do imóvel')">Passagem dentro do imóvel</button>
+        <button type="button" class="btn small" onclick="tapDescObra('Passagem da obra pela rua, próxima à construção')">Passagem pela rua, próxima à construção</button>
+      </div>
+      <div class="grid2">
+        <button class="btn primary" onclick="tapAddFotoObra('camera')">📷 Câmera</button>
+        <button class="btn" onclick="tapAddFotoObra('galeria')">🖼️ Galeria</button>
+      </div>
+      <div id="tap-obra-lista" style="margin-top:10px"></div>
+      <input type="file" id="tap-obra-cam" accept="image/*" capture="environment" style="display:none" onchange="tapOnFotoObra(event)">
+      <input type="file" id="tap-obra-gal" accept="image/*" multiple style="display:none" onchange="tapOnFotoObra(event)">
+    </div>
     <div class="card"><h2>Relatório fotográfico</h2>
       <p id="tap-rel-resumo" style="font-size:13px;color:#555;margin-bottom:8px">Nenhuma foto selecionada</p>
       <button class="btn" onclick="tapAbrirFotos()">🖼️ Selecionar fotos da vistoria</button>
@@ -875,7 +891,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;
 <div id="tap-fotos-sheet" class="bottom-sheet" style="display:none" onclick="if(event.target.id==='tap-fotos-sheet')tapFecharFotos()">
   <div class="sheet-body">
     <h3>Relatório fotográfico</h3>
-    <p>Toque nas fotos que vão para a Ficha Cadastral, na ordem desejada. <b id="tap-fotos-cont"></b></p>
+    <p>Toque nas fotos que vão para a Ficha Cadastral, na ordem desejada. Fotos <b>com seta</b> não podem ser usadas. <b id="tap-fotos-cont"></b></p>
     <div id="tap-fotos-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px"></div>
     <button class="btn primary" onclick="tapFecharFotos()">Concluir</button>
   </div>
@@ -2456,6 +2472,8 @@ function renderResumo(docs,deStr,ateStr){
   html+='</div>';
   html+='<div style="margin-top:14px;padding-top:14px;border-top:1px solid #e5e7eb;text-align:center"><span style="font-size:13px;color:#666">Total geral:</span> <span style="font-size:24px;font-weight:700;color:#111">'+totGeral.total+'</span></div>';
   html+='</div>';
+  // TAP (SABESP) — só aparece se houver contrato com TAP no período
+  try{html+=_tapResumoHtml(docs);}catch(eT){console.warn("[TAP] resumo:",eT);}
   // Por cadastrador
   const uids=Object.keys(porCad).sort((a,b)=>porCad[b].total-porCad[a].total);
   html+='<div class="card"><h2>Por Cadastrador</h2>';
@@ -2620,6 +2638,12 @@ window.exportarPlanilhaCliente=async()=>{
       (v.observacoes||"").toString().trim()
     ]);
   });
+  // Colunas TAP (só quando o cliente tem TAP vinculado)
+  const _incluirTAP=_tapPlanilhaIncluir(docs,clienteId);
+  if(_incluirTAP){
+    header.push("TAP","Observações TAP");
+    docs.forEach((v,i)=>{rows[i+1].push(..._tapColunasPlanilha(v));});
+  }
   // === Gerar XLSX formatado ===
   const wb=XLSX.utils.book_new();
   // Cores base (azul Sabesp)
@@ -2664,10 +2688,12 @@ window.exportarPlanilhaCliente=async()=>{
     {wch:14},{wch:14},{wch:14},
     {wch:30},{wch:13},{wch:18},{wch:18},{wch:45}
   ];
+  if(_incluirTAP)ws["!cols"].push({wch:8},{wch:40});
   // Altura de linhas
   ws["!rows"]=[{hpt:28},{hpt:20},{hpt:22}];
   // Colunas que devem ter alinhamento centralizado nos dados
   const colsCenter=new Set([0,3,5,6,8,9,10,12]);
+  if(_incluirTAP)colsCenter.add(header.length-2);
   // Aplicar estilos célula a célula
   for(let R=0;R<allRows.length;R++){
     for(let C=0;C<totalCols;C++){
@@ -11702,7 +11728,7 @@ const TAP_OBRIGATORIOS_EXTRA=[["rg","tap-rg","RG"],["estadoCivil","tap-estcivil"
 const TAP_DB_NAME="vistoria-tap";
 const TAP_DB_STORE="tap";
 let _tapDBc=null;
-let _tap={relFotos:[],fotosVistoria:null,vid:null,vDoc:null,origem:null,anexos:[],anexosRemotos:[],assinatura:null,assinaturaDim:null,driveInfo:null,sigCanvas:null,sigCtx:null,sigDrawing:false,sigTocou:false,tipoPendente:null,dirty:false};
+let _tap={fotosObra:[],relFotos:[],fotosVistoria:null,vid:null,vDoc:null,origem:null,anexos:[],anexosRemotos:[],assinatura:null,assinaturaDim:null,driveInfo:null,sigCanvas:null,sigCtx:null,sigDrawing:false,sigTocou:false,tipoPendente:null,dirty:false};
 
 function tapDB(){
   if(_tapDBc)return Promise.resolve(_tapDBc);
@@ -11725,12 +11751,12 @@ async function tapLocalGet(vid){
     });
   }catch(e){console.warn("[TAP] tapLocalGet:",e);return null;}
 }
-async function tapLocalPut(vid,tap,anexos){
+async function tapLocalPut(vid,tap,anexos,fotosObra){
   try{
     const d=await tapDB();
     return await new Promise((res,rej)=>{
       const tx=d.transaction(TAP_DB_STORE,"readwrite");
-      tx.objectStore(TAP_DB_STORE).put({vistoriaId:vid,tap,anexos:anexos||[],savedAt:Date.now()});
+      tx.objectStore(TAP_DB_STORE).put({vistoriaId:vid,tap,anexos:anexos||[],fotosObra:fotosObra||[],savedAt:Date.now()});
       tx.oncomplete=()=>res(true);tx.onerror=()=>rej(tx.error);
     });
   }catch(e){console.error("[TAP] tapLocalPut:",e);showToast("⚠️ Falha ao guardar TAP no aparelho",3000);return false;}
@@ -11774,6 +11800,9 @@ window.abrirTAP=async(vid,vDoc,origem)=>{
     t=_tapPrefill(_tap.vDoc,reap);
   }
   _tap.anexos=(local&&local.anexos)||[];
+  _tap.fotosObra=(local&&local.fotosObra)||[];
+  const idsObra=new Set(_tap.fotosObra.map(a=>a.id));
+  _tap.fotosObraRemotas=((remoto&&remoto.fotosObraMeta)||[]).filter(m=>!idsObra.has(m.id));
   const idsLocais=new Set(_tap.anexos.map(a=>a.id));
   _tap.anexosRemotos=((remoto&&remoto.anexosMeta)||[]).filter(m=>!idsLocais.has(m.id));
   _tap.assinatura=t.assinatura||null;
@@ -11792,7 +11821,7 @@ window.abrirTAP=async(vid,vDoc,origem)=>{
   ["tap-situacao","tap-prop-reside","tap-ocup-tipo"].forEach(id=>{const el=document.getElementById(id);if(el&&el.selectedIndex<0)el.selectedIndex=0;});
   _tap.relFotos=Array.isArray(t.relatorioFotos)?t.relatorioFotos.slice():[];
   _tap.fotosVistoria=null;
-  tapOnReside(false);tapOnOcupante(false);_tapResumoRelatorio();
+  tapOnReside(false);tapOnOcupante(false);_tapRenderFotosObra();_tapResumoRelatorio();
   if(!document.getElementById("tap-data").value)document.getElementById("tap-data").value=_tapHoje();
   const scr=document.getElementById("s-tap");
   if(scr&&!scr._tapListen){scr._tapListen=true;scr.addEventListener("input",(ev)=>{if(ev.target&&ev.target.closest(".tap-form")){_tap.dirty=true;_tapAtualizarStatus();}});}
@@ -11813,6 +11842,7 @@ function _tapLerForm(){
   const t={tipoPessoa:"PF"};
   Object.entries(TAP_CAMPOS).forEach(([k,id])=>{const el=document.getElementById(id);t[k]=el?String(el.value||"").trim():"";});
   t.relatorioFotos=(_tap.relFotos||[]).slice();
+  t.fotosObraMeta=(_tap.fotosObra||[]).map(f=>({id:f.id,descricao:f.descricao||"",ts:f.ts})).concat(_tap.fotosObraRemotas||[]);
   t.assinatura=_tap.assinatura||null;
   t.assinaturaDim=_tap.assinaturaDim||null;
   return t;
@@ -12017,7 +12047,7 @@ async function _tapSalvarLocal(){
   const t=_tapLerForm();
   t.salvoEmMs=Date.now();
   t.anexosMeta=_tapMetaAnexos();
-  await tapLocalPut(_tap.vid,t,_tap.anexos);
+  await tapLocalPut(_tap.vid,t,_tap.anexos,_tap.fotosObra);
   return t;
 }
 async function _tapGravarFirestore(campos){
@@ -12046,7 +12076,7 @@ window.tapSalvar=async(silencioso)=>{
     // Conteúdo mudou desde o último envio: Drive fica desatualizado até reenviar
     t.driveOk=!!(_tap.driveInfo&&_tap.driveInfo.ok&&!_tap.dirty);
     t.driveAt=t.driveOk?_tap.driveInfo.at:null;
-    await tapLocalPut(_tap.vid,t,_tap.anexos);
+    await tapLocalPut(_tap.vid,t,_tap.anexos,_tap.fotosObra);
     const r=await _tapGravarFirestore({tap:t});
     if(_tap.vDoc)_tap.vDoc.tap=t;
     if(vistoriaDetalheId===_tap.vid&&vistoriaDetalheData)vistoriaDetalheData.tap=t;
@@ -12175,6 +12205,12 @@ window.tapEnviarDrive=async(automatico,pdfBlob,tPronto)=>{
       const nome="anexo_"+String(i+1).padStart(2,"0")+"_"+(_slug(a.tipo)||"doc")+".jpg";
       await gdrive_uploadFile(token,nome,b,tapDir);
     }
+    const fobra=_tap.fotosObra.slice();
+    for(let i=0;i<fobra.length;i++){
+      setBtn("📤 Foto da obra "+(i+1)+"/"+fobra.length,true);
+      const b=await (await fetch(fobra[i].dataUrl)).blob();
+      await gdrive_uploadFile(token,"local_obra_"+String(i+1).padStart(2,"0")+".jpg",b,tapDir);
+    }
     const meta={...t};delete meta.assinatura;
     meta.anexos=anexos.map((a,i)=>({arquivo:"anexo_"+String(i+1).padStart(2,"0")+"_"+(_slug(a.tipo)||"doc")+".jpg",tipo:a.tipo,legenda:a.legenda||"",ts:a.ts}));
     await gdrive_uploadFile(token,"tap.json",new Blob([JSON.stringify(meta,null,2)],{type:"application/json"}),tapDir);
@@ -12182,7 +12218,7 @@ window.tapEnviarDrive=async(automatico,pdfBlob,tPronto)=>{
     if(vid===_tap.vid){_tap.driveInfo={ok:true,at:agora};}
     if(vDoc.tap){vDoc.tap.driveOk=true;vDoc.tap.driveAt=agora;vDoc.tap.driveFolderId=tapDir;}
     try{await Promise.race([updateDoc(doc(db,"vistorias",vid),{"tap.driveOk":true,"tap.driveAt":agora,"tap.driveFolderId":tapDir}),new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),5000))]);}catch(eF){console.warn("[TAP] marcar drive:",eF);}
-    try{const loc=await tapLocalGet(vid);if(loc&&loc.tap){loc.tap.driveOk=true;loc.tap.driveAt=agora;await tapLocalPut(vid,loc.tap,loc.anexos);}}catch(_){}
+    try{const loc=await tapLocalGet(vid);if(loc&&loc.tap){loc.tap.driveOk=true;loc.tap.driveAt=agora;await tapLocalPut(vid,loc.tap,loc.anexos,loc.fotosObra);}}catch(_){}
     if(vid===_tap.vid)_tapAtualizarStatus();
     showToast("☁️ TAP enviado ao Drive",2500);
     return true;
@@ -12251,7 +12287,8 @@ function _tapChaveFoto(f,i){return (f.numero||"")+"|"+(f.ambiente||"")+"|"+i;}
 function _tapResumoRelatorio(){
   const el=document.getElementById("tap-rel-resumo");if(!el)return;
   const n=(_tap.relFotos||[]).length;
-  el.textContent=n?(n+" foto(s) selecionada(s): "+_tap.relFotos.map(r=>r.ambiente||r.numero).join(", ")):"Nenhuma foto selecionada";
+  const no=(_tap.fotosObra||[]).length;
+  el.textContent=(no?no+" foto(s) do local da obra + ":"")+(n?(n+" da vistoria: "+_tap.relFotos.map(r=>r.ambiente||r.numero).join(", ")):"nenhuma foto da vistoria selecionada");
 }
 async function _tapCarregarFotosVistoria(usarDrive){
   if(_tap.fotosVistoria&&_tap.fotosVistoria.length)return _tap.fotosVistoria;
@@ -12291,6 +12328,7 @@ function _tapRenderGridFotos(){
   const grid=document.getElementById("tap-fotos-grid");const fotos=_tap.fotosVistoria||[];
   grid.innerHTML=fotos.map((f,i)=>{
     const ch=_tapChaveFoto(f,i);
+    if(_tapFotoTemSeta(f))return '<div style="position:relative;border-radius:8px;overflow:hidden;border:3px solid transparent;opacity:.35"><img src="'+f.dataUrl+'" style="width:100%;height:96px;object-fit:cover;display:block;filter:grayscale(1)"><div style="position:absolute;top:4px;left:4px;background:#991b1b;color:#fff;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:700">com seta</div><div style="position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,.6);color:#fff;font-size:10px;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+_esc((f.numero?f.numero+" • ":"")+(f.ambiente||""))+'</div></div>';
     const pos=_tap.relFotos.findIndex(r=>r.chave===ch);
     const sel=pos>=0;
     return '<div onclick="tapToggleFoto('+i+')" style="position:relative;border-radius:8px;overflow:hidden;border:3px solid '+(sel?"#16a34a":"transparent")+';cursor:pointer">'
@@ -12301,7 +12339,7 @@ function _tapRenderGridFotos(){
   const c=document.getElementById("tap-fotos-cont");if(c)c.textContent=_tap.relFotos.length+" selecionada(s)";
 }
 window.tapToggleFoto=(i)=>{
-  const f=(_tap.fotosVistoria||[])[i];if(!f)return;
+  const f=(_tap.fotosVistoria||[])[i];if(!f||_tapFotoTemSeta(f))return;
   const ch=_tapChaveFoto(f,i);
   const pos=_tap.relFotos.findIndex(r=>r.chave===ch);
   if(pos>=0)_tap.relFotos.splice(pos,1);
@@ -12318,12 +12356,14 @@ function _tapNomeFicha(t){
 }
 async function _tapGerarFichaBlob(t,usarDrive){
   let fotos=[];
+  const obra=(_tap.fotosObra||[]).map(f=>({dataUrl:f.dataUrl,ambiente:_tapLegendaObra(f)}));
   if((t.relatorioFotos||[]).length){
     const todas=await _tapCarregarFotosVistoria(usarDrive);
     fotos=_tapFotosSelecionadas(todas);
     if(fotos.length<t.relatorioFotos.length&&usarDrive)showToast("⚠️ "+(t.relatorioFotos.length-fotos.length)+" foto(s) não encontrada(s) neste aparelho",3500);
   }
-  return await tapMontarFichaDocx(t,fotos);
+  fotos=fotos.filter(f=>!_tapFotoTemSeta(f));
+  return await tapMontarFichaDocx(t,obra.concat(fotos));
 }
 window.tapGerarFicha=async()=>{
   const btn=document.getElementById("tap-btn-ficha");
@@ -12339,6 +12379,123 @@ window.tapGerarFicha=async()=>{
     if(btn){btn.disabled=false;btn.textContent="📝 Gerar Ficha Cadastral (Word)";}
   }
 };
+
+// ----- Contagens e planilha do cliente -----
+function _tapClienteUsa(clienteId){
+  try{const c=(_cacheClientes||[]).find(x=>x.id===clienteId);return !!(c&&c.usaTAP);}catch(_){return false;}
+}
+// Colunas "TAP" e "Observações TAP" da planilha do cliente
+function _tapColunasPlanilha(v){
+  const t=v&&v.tap;
+  const obs=t&&t.observacoes?String(t.observacoes).trim():"";
+  const comObs=(txt)=>txt+(obs?" — "+obs:"");
+  if(!t)return _tapClienteUsa(v&&v.clienteId)?["Não",""]:["",""];
+  if(t.status==="completo")return ["Sim",obs];
+  if(t.status==="recusado")return ["Não",comObs("Proprietário não autorizou")];
+  if(t.situacao==="ausente")return ["Não",comObs("Proprietário ausente — TAP pendente")];
+  return ["Não",comObs("TAP pendente"+(t.faltas&&t.faltas.length?" (falta: "+t.faltas.join(", ")+")":""))];
+}
+function _tapPlanilhaIncluir(docs,clienteId){
+  if(clienteId)return _tapClienteUsa(clienteId)||docs.some(v=>v.tap);
+  return docs.some(v=>v.tap||_tapClienteUsa(v.clienteId));
+}
+// Card "TAP" do Resumo
+function _tapResumoHtml(docs){
+  const rel=docs.filter(v=>v.tap||_tapClienteUsa(v.clienteId));
+  if(!rel.length)return "";
+  const tot={completo:0,pendente:0,recusado:0,sem:0};
+  const porCad={};
+  rel.forEach(v=>{
+    const st=v.tap?(v.tap.status||"pendente"):"sem";
+    if(tot[st]!==undefined)tot[st]++;
+    const uid=v.userId||"-";
+    if(!porCad[uid])porCad[uid]={nome:nomeUsuario(uid),completo:0,pendente:0,recusado:0,sem:0};
+    if(porCad[uid][st]!==undefined)porCad[uid][st]++;
+  });
+  const box=(n,lab,bg,cor)=>'<div style="background:'+bg+';padding:10px;border-radius:8px;text-align:center"><div style="font-size:22px;font-weight:700;color:'+cor+'">'+n+'</div><div style="font-size:12px;color:'+cor+'">'+lab+'</div></div>';
+  let h='<div class="card"><h2>TAP (SABESP)</h2>';
+  h+='<p style="font-size:12px;color:#666;margin-bottom:10px">'+rel.length+' vistoria(s) de contrato com TAP no período</p>';
+  h+='<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">';
+  h+=box(tot.completo,"TAP assinado","#d1fae5","#065f46");
+  h+=box(tot.pendente,"TAP pendente","#fef3c7","#92400e");
+  h+=box(tot.recusado,"Não autorizou","#fef2f2","#991b1b");
+  h+=box(tot.sem,"Sem TAP iniciado","#f3f4f6","#374151");
+  h+='</div>';
+  const uids=Object.keys(porCad).sort((a,b)=>porCad[b].completo-porCad[a].completo);
+  h+='<div style="overflow-x:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:#f3f4f6">'
+    +'<th style="text-align:left;padding:8px;border-bottom:1px solid #e5e7eb">Cadastrador</th><th style="padding:8px;border-bottom:1px solid #e5e7eb">Assin.</th><th style="padding:8px;border-bottom:1px solid #e5e7eb">Pend.</th><th style="padding:8px;border-bottom:1px solid #e5e7eb">Recusa</th><th style="padding:8px;border-bottom:1px solid #e5e7eb">Sem</th></tr></thead><tbody>';
+  uids.forEach(u=>{const r=porCad[u];
+    h+='<tr><td style="padding:8px;border-bottom:1px solid #f3f4f6">'+_esc(r.nome)+'</td><td style="text-align:center;padding:8px;border-bottom:1px solid #f3f4f6;color:#065f46">'+r.completo+'</td><td style="text-align:center;padding:8px;border-bottom:1px solid #f3f4f6;color:#92400e">'+r.pendente+'</td><td style="text-align:center;padding:8px;border-bottom:1px solid #f3f4f6;color:#991b1b">'+r.recusado+'</td><td style="text-align:center;padding:8px;border-bottom:1px solid #f3f4f6;color:#374151">'+r.sem+'</td></tr>';
+  });
+  h+='</tbody></table></div></div>';
+  return h;
+}
+
+
+// ----- Fotos do local da obra (sem setas/apontamentos) -----
+// Vão primeiro no relatório fotográfico da Ficha Cadastral. Legenda: só a descrição do que a foto mostra
+// (a foto mostra por onde passa a obra / quão perto fica da construção — ninguém mede nada).
+function _tapFotoTemSeta(f){
+  if(!f)return false;
+  if(f.combinacoes&&f.combinacoes.length)return true;
+  if(f.patologias&&f.patologias.length)return true;
+  return /:/.test(String(f.legenda||""));
+}
+function _tapLegendaObra(f){
+  return String(f.descricao||"").trim()||"Local da obra";
+}
+window.tapAddFotoObra=(modo)=>{
+  const inp=document.getElementById(modo==="camera"?"tap-obra-cam":"tap-obra-gal");
+  inp.value="";inp.click();
+};
+window.tapOnFotoObra=async(ev)=>{
+  const files=Array.from((ev.target&&ev.target.files)||[]);
+  if(!files.length)return;
+  const desc=(document.getElementById("tap-obra-desc").value||"").trim();
+  let ok=0;
+  for(const f of files){
+    if(!f.type||f.type.indexOf("image/")!==0)continue;
+    try{
+      const bruto=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(r.error);r.readAsDataURL(f);});
+      const final=await _tapReduzir(bruto,2000,0.85);
+      if(!final)continue;
+      _tap.fotosObra.push({id:"o"+Date.now().toString(36)+Math.random().toString(36).slice(2,6),descricao:desc,dataUrl:final,ts:new Date().toISOString()});
+      ok++;
+    }catch(e){console.error("[TAP] foto obra:",e);}
+  }
+  ev.target.value="";
+  if(!ok)return;
+  document.getElementById("tap-obra-desc").value="";
+  _tap.dirty=true;
+  _tapRenderFotosObra();_tapResumoRelatorio();
+  await _tapSalvarLocal();
+  showToast("📷 "+ok+" foto(s) do local guardada(s)",2000);
+};
+window.tapRemoverFotoObra=async(id)=>{
+  if(!confirm("Remover esta foto do local da obra?"))return;
+  _tap.fotosObra=_tap.fotosObra.filter(f=>f.id!==id);
+  _tap.dirty=true;_tapRenderFotosObra();_tapResumoRelatorio();
+  await _tapSalvarLocal();
+};
+window.tapEditarDistObra=async(id)=>{
+  const f=_tap.fotosObra.find(x=>x.id===id);if(!f)return;
+  const d=prompt("Descrição da foto:",f.descricao||"Local da obra");if(d===null)return;
+  f.descricao=d.trim();
+  _tap.dirty=true;_tapRenderFotosObra();
+  await _tapSalvarLocal();
+};
+function _tapRenderFotosObra(){
+  const el=document.getElementById("tap-obra-lista");if(!el)return;
+  const itens=(_tap.fotosObra||[]).map((f,i)=>'<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #f0f0f0">'
+    +'<img src="'+f.dataUrl+'" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #e5e5e5;flex-shrink:0">'
+    +'<div style="flex:1;min-width:0;font-size:13px"><b>'+String(i+1).padStart(2,"0")+'</b> — '+_esc(_tapLegendaObra(f))+'</div>'
+    +'<button class="btn small" onclick="tapEditarDistObra(\''+f.id+'\')" style="padding:6px 8px">Editar</button>'
+    +'<button class="del-btn" onclick="tapRemoverFotoObra(\''+f.id+'\')" style="padding:6px 8px">✕</button></div>');
+  (_tap.fotosObraRemotas||[]).forEach(m=>itens.push('<div style="font-size:12px;color:#888;padding:6px 0">📁 '+_esc(_tapLegendaObra(m))+' — em outro aparelho (ver Drive)</div>'));
+  el.innerHTML=itens.length?itens.join(""):'<p style="font-size:13px;color:#aaa;text-align:center;padding:8px 0">Nenhuma foto do local ainda</p>';
+}
+
+window.tapDescObra=(txt)=>{document.getElementById("tap-obra-desc").value=txt;};
 
 // ----- TAP: geração do PDF (texto oficial do modelo 2025.10_ModeloTAP_Campo) -----
 const TAP_MESES=["janeiro","fevereiro","março","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
