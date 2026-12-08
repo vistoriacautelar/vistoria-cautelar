@@ -296,6 +296,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;
       <div class="field"><label>Cliente</label><select id="resumo-cliente-export"><option value="">Todos os clientes</option></select></div>
       <button class="btn success" onclick="exportarPlanilhaCliente()">Exportar Planilha Cliente</button>
     </div>
+    <div class="card" id="resumo-conf-card" style="display:none">
+      <h2>🔍 Conferência de dados repetidos</h2>
+      <p style="font-size:13px;color:#888;margin-bottom:10px">Lista vistorias do mesmo cadastrador (o cadastrador vê só as próprias), no mesmo dia, com endereço ou morador iguais — possíveis cópias da vistoria anterior (defeito da Revisão sem sinal, corrigido em 07/12). Usa o período carregado acima.</p>
+      <button class="btn primary" onclick="verificarRepetidos()">Verificar período</button>
+      <div id="conf-resultado" style="margin-top:12px"></div>
+    </div>
     <div class="card" id="resumo-gdrive-card" style="display:none">
       <h2>☁️ Google Drive</h2>
       <p style="font-size:13px;color:#888;margin-bottom:10px">Envia PDFs e fotos de todas as vistorias do período para o Google Drive.</p>
@@ -2396,6 +2402,7 @@ window.carregarResumo=async()=>{
     });
     _resumoVistoriasCache=docs;
     renderResumo(docs,de,ate);
+    {const cc=document.getElementById("resumo-conf-card");if(cc)cc.style.display=docs.length?"block":"none";const cr=document.getElementById("conf-resultado");if(cr)cr.innerHTML="";}
     document.getElementById("resumo-export-card").style.display=docs.length?"block":"none";
     // Google Drive export card (async check)
     const gdc=document.getElementById("resumo-gdrive-card");
@@ -12855,6 +12862,92 @@ async function tapMontarFichaDocx(t,fotos){
   zip.file("word/document.xml",docXml);
   return await zip.generateAsync({type:"blob",mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",compression:"DEFLATE"});
 }
+
+
+// ============================================================================
+// ===== CONFERÊNCIA DE DADOS REPETIDOS (Master: todos; Cadastrador: só as próprias, pelo filtro do Resumo) =====
+// Procura vistorias do MESMO cadastrador no MESMO dia com endereço ou morador iguais —
+// sintoma do defeito da tela de Revisão sem sinal (dados da vistoria anterior copiados).
+// O GPS e as fotos de cada vistoria são dela mesma (não eram copiados), então servem de prova:
+// GPS distante entre as duas = casas diferentes = uma delas está com os dados errados.
+// ============================================================================
+function _confNorm(s){return String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/\s+/g," ").trim();}
+function _confDistM(a,b){
+  if(!a||!b)return null;
+  const la1=+a.lat,lo1=+(a.lng!=null?a.lng:a.lon),la2=+b.lat,lo2=+(b.lng!=null?b.lng:b.lon);
+  if(![la1,lo1,la2,lo2].every(isFinite))return null;
+  const R=6371000,r=Math.PI/180,dLa=(la2-la1)*r,dLo=(lo2-lo1)*r;
+  const h=Math.sin(dLa/2)**2+Math.cos(la1*r)*Math.cos(la2*r)*Math.sin(dLo/2)**2;
+  return Math.round(2*R*Math.asin(Math.sqrt(h)));
+}
+let _confGrupos=[];
+window.verificarRepetidos=()=>{
+  const out=document.getElementById("conf-resultado");
+  const docs=(_resumoVistoriasCache||[]).slice();
+  if(!docs.length){out.innerHTML='<p style="font-size:13px;color:#888">Carregue o resumo do período primeiro.</p>';return;}
+  // Agrupa por cadastrador + dia da vistoria
+  const porDia={};
+  docs.forEach(v=>{const k=(v.userId||"-")+"|"+(v.data||"");(porDia[k]=porDia[k]||[]).push(v);});
+  _confGrupos=[];
+  Object.values(porDia).forEach(lista=>{
+    if(lista.length<2)return;
+    // União de vistorias que compartilham endereço ou morador
+    const pai=lista.map((_,i)=>i);
+    const raiz=i=>pai[i]===i?i:(pai[i]=raiz(pai[i]));
+    const motivos={};
+    const chaveEnd=v=>{const e=v.endereco||{};const r=_confNorm(e.rua);return r?r+"|"+_confNorm(e.num)+"|"+_confNorm(e.comp):"";};
+    const chaveNome=v=>_confNorm(v.responsavel&&v.responsavel.nome);
+    const chaveDoc=v=>{const d=String((v.responsavel&&v.responsavel.doc)||"").replace(/\D/g,"");return d.length>=5?d:"";};
+    for(let i=0;i<lista.length;i++)for(let j=i+1;j<lista.length;j++){
+      const a=lista[i],b=lista[j],m=[];
+      if(chaveEnd(a)&&chaveEnd(a)===chaveEnd(b))m.push("mesmo endereço");
+      if(chaveDoc(a)&&chaveDoc(a)===chaveDoc(b))m.push("mesmo documento");
+      if(chaveNome(a)&&chaveNome(a)===chaveNome(b))m.push("mesmo morador");
+      if(!m.length)continue;
+      pai[raiz(i)]=raiz(j);
+      const k=raiz(j);(motivos[k]=motivos[k]||new Set());m.forEach(x=>motivos[k].add(x));
+    }
+    const grupos={};
+    lista.forEach((v,i)=>{const r=raiz(i);(grupos[r]=grupos[r]||[]).push(v);});
+    Object.entries(grupos).forEach(([r,g])=>{
+      if(g.length<2)return;
+      const mot=new Set();
+      Object.entries(motivos).forEach(([k,s])=>{if(raiz(+k)===raiz(+r))s.forEach(x=>mot.add(x));});
+      _confGrupos.push({vistorias:g,motivos:[...mot]});
+    });
+  });
+  if(!_confGrupos.length){
+    out.innerHTML='<div style="background:#d1fae5;border:1px solid #6ee7b7;color:#065f46;border-radius:10px;padding:12px;font-size:13px">✅ Nenhuma vistoria com dados repetidos no período carregado ('+docs.length+' vistorias conferidas).</div>';
+    return;
+  }
+  const stLab={concluida:"Finalizado",parcial:"Parcial",externa:"Externa",recusa:"Recusa",ausente:"Ausente"};
+  let h='<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:10px;padding:10px 12px;font-size:13px;margin-bottom:10px">⚠️ '+_confGrupos.length+' grupo(s) para conferir. Em cada grupo, abra as vistorias e compare com as <b>fotos</b>: a que estiver com nome/endereço de outra casa deve ser corrigida em <b>Editar</b>.</div>';
+  _confGrupos.forEach((g,gi)=>{
+    const ref=g.vistorias.find(v=>v.gps)||null;
+    h+='<div style="border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin-bottom:10px">';
+    h+='<div style="font-size:12px;font-weight:700;color:#991b1b;margin-bottom:6px">Grupo '+(gi+1)+' — '+_esc(g.motivos.join(", "))+' • '+_esc(g.vistorias[0].data||"")+' • '+_esc(nomeUsuario(g.vistorias[0].userId||"-"))+'</div>';
+    g.vistorias.forEach((v,vi)=>{
+      const e=v.endereco||{},r=v.responsavel||{};
+      const st=(v.status==="ausente"&&v.pendente_retorno)?"Ausente (pendente)":(stLab[v.status]||v.status||"");
+      const dist=(ref&&v.gps&&v!==ref)?_confDistM(ref.gps,v.gps):null;
+      const distTxt=dist==null?"":(dist>=25?'<span style="color:#991b1b;font-weight:700">GPS a '+dist+' m da 1ª → casas diferentes</span>':'<span style="color:#065f46">GPS a '+dist+' m da 1ª</span>');
+      h+='<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:'+(vi?"1px solid #f3f4f6":"none")+'">'
+        +'<div style="flex:1;min-width:0;font-size:12px;line-height:1.45">'
+        +'<b>'+_esc(r.nome||"(sem nome)")+'</b>'+(r.doc?' • '+_esc(r.doc):'')+'<br>'
+        +_esc([e.rua,e.num,e.comp].filter(Boolean).join(", "))+'<br>'
+        +'<span style="color:#555">'+_esc(st)+' • '+(v.totalFotos||0)+' foto(s)'+(v.coletorNome?' • '+_esc(v.coletorNome):'')+'</span>'
+        +(distTxt?'<br>'+distTxt:'')
+        +'</div>'
+        +'<button class="btn small" style="width:auto;padding:6px 10px" onclick="confAbrir('+gi+','+vi+')">Abrir</button></div>';
+    });
+    h+='</div>';
+  });
+  out.innerHTML=h;
+};
+window.confAbrir=(gi,vi)=>{
+  const v=_confGrupos[gi]&&_confGrupos[gi].vistorias[vi];
+  if(v)abrirDetalheVistoria(v.id,v);
+};
 
 </script>
 </body>
