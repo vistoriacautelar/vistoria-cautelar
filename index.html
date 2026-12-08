@@ -4391,6 +4391,12 @@ window.togglePendenteRetorno=v=>{
 };
 
 async function loadNovVistoriaForm(){
+  // CORREÇÃO OFFLINE (dez/2026): limpar os dados do morador ANTES de qualquer await.
+  // Sem sinal, populateClienteSelect/loadColetoresByCliente podem demorar ou falhar —
+  // e a limpeza (que ficava depois deles) não acontecia: a vistoria seguinte herdava
+  // nome/doc/tel/número da anterior (ex.: ausente saindo com o morador do imóvel anterior).
+  ["nv-nome","nv-doc","nv-tel","nv-num","nv-comp","nv-bairro","nv-selo"].forEach(id=>{const el=document.getElementById(id);if(el)el.value="";});
+  window._nvReaproveitou=false;
   await populateClienteSelect("nv-cliente");
   // Restaurar último cliente e coletor selecionado — só se for do mesmo dia
   const hoje=new Date().toISOString().slice(0,10); // YYYY-MM-DD
@@ -4466,6 +4472,7 @@ window.reaproveitarResponsavel=()=>{
   document.getElementById("nv-doc").value=ultimoResponsavel.doc||"";
   document.getElementById("nv-tel").value=ultimoResponsavel.tel||"";
   document.getElementById("nv-reaproveitar-box").style.display="none";
+  window._nvReaproveitou=true;
   showToast("Dados do morador reaproveitados",2500);
 };
 window.setTipoLaudo=(tipo)=>{
@@ -4637,6 +4644,23 @@ function _aplicarDeteccaoBairro(det){
   showToast("Bairro detectado: "+det.bairro,2500);
 }
 
+// Trava contra herdar o morador da vistoria anterior sem querer.
+function _nvConfereMoradorAnterior(nome,docR){
+  try{
+    if(window._nvReaproveitou)return true;
+    const u=ultimoResponsavel;if(!u)return true;
+    const n1=String(nome||"").trim().toLowerCase(),n2=String(u.nome||"").trim().toLowerCase();
+    const d1=String(docR||"").replace(/\D/g,""),d2=String(u.doc||"").replace(/\D/g,"");
+    const igual=(n1&&n1===n2)||(d1.length>=5&&d1===d2);
+    if(!igual)return true;
+    const ok=confirm("⚠️ ATENÇÃO: estes são os dados do morador da VISTORIA ANTERIOR:\n\n"+(u.nome||"")+(u.doc?"\nDoc: "+u.doc:"")+"\n\nÉ o MESMO morador neste imóvel?\n\nOK = sim, é o mesmo\nCancelar = não (apaga e você preenche o correto)");
+    if(ok){window._nvReaproveitou=true;return true;}
+    ["nv-nome","nv-doc","nv-tel"].forEach(id=>{const el=document.getElementById(id);if(el)el.value="";});
+    const el=document.getElementById("nv-nome");if(el)el.focus();
+    showToast("Dados do morador anterior apagados — preencha os deste imóvel (ou deixe em branco se ausente)",4500);
+    return false;
+  }catch(e){console.warn("_nvConfereMoradorAnterior:",e);return true;}
+}
 window.criarVistoria=async()=>{
   const cId=document.getElementById("nv-cliente").value;const colId=document.getElementById("nv-coletor").value;
   const nome=document.getElementById("nv-nome").value.trim();const docR=document.getElementById("nv-doc").value.trim();const tel=document.getElementById("nv-tel").value.trim();
@@ -4645,6 +4669,7 @@ window.criarVistoria=async()=>{
   if(!cId||!colId)return alert("Selecione cliente e coletor");
   if(!rua||!num)return alert("Preencha rua e numero do imóvel");
   if(num.toUpperCase()==="SN"&&!comp)return alert("Para imóveis SN (sem número), o campo Complemento é obrigatório.\n\nEx: Casa 1, Lote 5, Portão azul...");
+  if(!_nvConfereMoradorAnterior(nome,docR)){window._iniciandoComoAusente=false;return;}
   // Usa cache local em vez de buscar do Firestore (era a causa do "Iniciar Vistoria demora").
   // Fallback para Firestore só se realmente não tiver no cache (caso raro).
   let clD=_cacheClientes&&_cacheClientes.find(c=>c.id===cId);
@@ -6472,6 +6497,12 @@ window.irParaFinalizacao=()=>{
 };
 
 window.irParaFinalizacaoConfirmado=()=>{
+  // Trava: se a tela de Revisão não é desta vistoria, redesenha em vez de copiar dados errados
+  if(currentVistoria&&_revisaoDe!==currentVistoria){
+    renderRevisao();
+    alert("A tela de revisão foi atualizada com os dados DESTA vistoria.\n\nConfira nome, documento e endereço e toque em Confirmar novamente.");
+    return;
+  }
   // Salvar edições da tela de revisão em currentVistoria
   const g=id=>document.getElementById(id);
   if(currentVistoria){
@@ -6504,6 +6535,7 @@ window.irParaFinalizacaoConfirmado=()=>{
   goTo("s-finalizacao");
 };
 
+let _revisaoDe=null; // vistoria que a tela de Revisão está mostrando
 async function renderRevisao(){
   const el=document.getElementById("revisao-conteudo");
   if(!el||!currentVistoria)return;
@@ -6517,20 +6549,35 @@ async function renderRevisao(){
   const inp=(id,val,ph,w)=>'<input id="'+id+'" value="'+_esc(val||"")+'" placeholder="'+(ph||"")+'" style="width:'+(w||"100%")+';padding:8px;border:1px solid #d1d5db;border-radius:6px;font-size:14px;margin:2px 0;box-sizing:border-box">';
   const selOpts=(opts,cur)=>opts.map(o=>'<option value="'+_esc(o)+'"'+(o===cur?" selected":"")+'>'+_esc(o)+'</option>').join("");
   const sel=(id,cur,opts,w)=>'<select id="'+id+'" style="width:'+(w||"100%")+';padding:8px;border:1px solid #d1d5db;border-radius:6px;font-size:14px;margin:2px 0;box-sizing:border-box;background:#fff"><option value="">Selecione...</option>'+selOpts(opts,cur)+'</select>';
-  // Buscar coletores do cliente atual pra montar dropdown
+  // CORREÇÃO OFFLINE (dez/2026): antes, a tela esperava a lista de coletores do servidor
+  // ANTES de se desenhar. Sem sinal, essa espera não terminava e a Revisão continuava
+  // mostrando os campos da vistoria ANTERIOR — e "Confirmar e Finalizar" copiava esses
+  // dados (nome, documento, endereço…) para a vistoria atual. Agora a tela é desenhada
+  // na hora, com os dados da vistoria atual; o seletor de coletor vem do cache local e,
+  // se não houver cache, é atualizado depois (sem bloquear).
+  el.innerHTML='';
+  _revisaoDe=v;
+  const _selColetorHtml=cols=>'<select id="rev-coletor" style="width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-size:14px;margin:2px 0;box-sizing:border-box;background:#fff">'
+    +cols.map(c=>'<option value="'+c.id+'"'+(c.id===v.coletorId?" selected":"")+'>'+_esc(c.nome)+'</option>').join("")
+    +'</select>';
   let coletoresHtml='<input id="rev-coletor-nome-fixo" value="'+_esc(v.coletorNome||"")+'" readonly style="width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-size:14px;margin:2px 0;box-sizing:border-box;background:#f3f4f6;color:#555">';
-  try{
-    if(v.clienteId){
-      const qc=query(collection(db,"coletores"),where("clienteId","==",v.clienteId));
-      const snap=await getDocs(qc);
-      const cols=[];
-      snap.forEach(d=>cols.push({id:d.id,nome:d.data().nome}));
-      cols.sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
-      coletoresHtml='<select id="rev-coletor" style="width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px;font-size:14px;margin:2px 0;box-sizing:border-box;background:#fff">'
-        +cols.map(c=>'<option value="'+c.id+'"'+(c.id===v.coletorId?" selected":"")+'>'+_esc(c.nome)+'</option>').join("")
-        +'</select>';
-    }
-  }catch(_){}
+  const _colsCache=v.clienteId&&_cacheColetores&&_cacheColetores[v.clienteId];
+  if(_colsCache&&_colsCache.length)coletoresHtml=_selColetorHtml(_colsCache.slice().sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR")));
+  else if(v.clienteId){
+    // Atualiza o seletor em segundo plano, só se a tela ainda for desta vistoria
+    (async()=>{
+      try{
+        const qc=query(collection(db,"coletores"),where("clienteId","==",v.clienteId));
+        const snap=await Promise.race([getDocs(qc),new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),6000))]);
+        const cols=[];
+        snap.forEach(d=>cols.push({id:d.id,nome:d.data().nome}));
+        if(!cols.length||_revisaoDe!==v||currentVistoria!==v)return;
+        cols.sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
+        const fixo=document.getElementById("rev-coletor-nome-fixo");
+        if(fixo)fixo.outerHTML=_selColetorHtml(cols);
+      }catch(_){}
+    })();
+  }
   let h='<div class="card" style="margin-bottom:10px"><h2 style="margin-bottom:8px">👤 Responsável</h2>';
   h+=inp("rev-nome",r.nome,"Nome do responsável");
   h+='<div style="display:flex;gap:6px">'+inp("rev-cpf",r.doc,"CPF/RG","48%")+inp("rev-tel",r.tel,"Contato","48%")+'</div>';
