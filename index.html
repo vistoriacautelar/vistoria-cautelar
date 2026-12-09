@@ -2105,27 +2105,53 @@ function injetarLogoTopbars(){
 }
 injetarLogoTopbars();
 
+// ===== MODO SEM SINAL (dez/2026) =====
+// Testa se há internet de verdade (navigator.onLine diz "true" com sinal fraco/sem dados).
+async function _temInternet(ms){
+  if(!navigator.onLine)return false;
+  try{
+    await Promise.race([
+      fetch("https://www.gstatic.com/generate_204",{mode:"no-cors",cache:"no-store"}),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),ms||2500))
+    ]);
+    return true;
+  }catch(_){return false;}
+}
 onAuthStateChanged(auth,async user=>{
   if(user){
-    // Relogin diário: se não é do mesmo dia, mostra login IMEDIATAMENTE.
-    // O signOut roda em background sem bloquear — antes o await signOut travava
-    // 3-10s em rede fraca, deixando tela em branco.
+    // Relogin diário: se não é do mesmo dia, pede login — MAS só com internet.
+    // Sem sinal o login não funciona; se o Chrome recarregar a página em área sem sinal,
+    // o cadastrador continuaria travado na tela de login. Agora o login do dia fica
+    // adiado até a internet voltar.
     const lastLogin=localStorage.getItem("lastLoginDate");
     const today=new Date().toDateString();
     if(lastLogin!==today){
-      goTo("s-login");
-      signOut(auth).catch(()=>{});
-      return;
+      if(await _temInternet(2500)){
+        goTo("s-login");
+        signOut(auth).catch(()=>{});
+        return;
+      }
+      showToast("📵 Sem sinal — o login do dia será pedido quando a internet voltar",4000);
     }
     currentUser=user;
     setTimeout(()=>comprovQueueProcess().catch(()=>{}),4000); // envia comprovantes pendentes
-    const snapUser=await getDoc(doc(db,"users",user.uid));
+    // Perfil: espera no máximo 4 s; sem sinal usa a cópia guardada no aparelho
+    let snapUser=null;
+    try{snapUser=await Promise.race([getDoc(doc(db,"users",user.uid)),new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),4000))]);}
+    catch(eU){console.warn("[offline] perfil do servidor indisponível:",eU&&eU.message);}
+    if(!snapUser){
+      let perfil=null;
+      try{perfil=JSON.parse(localStorage.getItem("perfilCache_"+user.uid)||"null");}catch(_){}
+      if(!perfil)perfil={nome:user.displayName||user.email||"Usuário",email:user.email,role:"cadastrador"};
+      snapUser={exists:()=>true,data:()=>perfil};
+    }
     loadPrestadorDefault().catch(e=>console.warn("loadPrestadorDefault bg:",e));
     loadAmbientesCustom().catch(e=>console.warn("loadAmbientesCustom bg:",e));
     if(snapUser.exists()){
       currentUserData=snapUser.data();
       currentRole=(currentUserData.role||"").toLowerCase();
       assinaturaTecnico=currentUserData.assinatura||null;
+      try{localStorage.setItem("perfilCache_"+user.uid,JSON.stringify(currentUserData));}catch(_){}
     } else {
       let ehFundador=false;
       try{const todosUsers=await getDocs(collection(db,"users"));ehFundador=todosUsers.empty;}catch(_){ehFundador=false;}
