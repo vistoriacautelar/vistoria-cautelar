@@ -1775,6 +1775,23 @@ function _vcMarcarFinalizado(v,docId){try{if(!v||!v._draftId)return;const l=_vcF
 function _vcJaFinalizado(v){if(!v||!v._draftId)return null;return _vcFinalizados().find(x=>x.d===v._draftId)||null;}
 // Data real da finalização: a hora do APARELHO (finalizadoEmLocal) vale mais que o
 // serverTimestamp, que offline só "acontece" quando o sinal volta (ex.: 24/11).
+// Erro padronizado quando as fotos da vistoria não são encontradas: o PDF NÃO é gerado.
+function _vcErroSemFotos(data,id){
+  const e=(data&&data.endereco)||{};const r=(data&&data.responsavel)||{};
+  const vid=id||(data&&data.id)||"";
+  const motivoDrive=window._vcMotivoDrive||"";window._vcMotivoDrive="";
+  alert("❌ PDF NÃO GERADO — fotos não encontradas\n\n"
+    +"Vistoria: "+(e.rua||"(sem rua)")+", "+(e.num||"s/n")+"\n"
+    +"Morador: "+(r.nome||"não identificado")+"\n"
+    +"Data: "+((data&&data.data)||"—")+"\n"
+    +"Código: "+(vid?vid.slice(-6):"—")+"\n\n"
+    +"O app não encontrou fotos que sejam COMPROVADAMENTE desta vistoria"
+    +(motivoDrive?" ("+motivoDrive+")":"")+". Para não arriscar um relatório com fotos de outro imóvel, o PDF não foi gerado.\n\n"
+    +"As fotos ficam guardadas SOMENTE no celular em que a vistoria foi feita.\n\n"
+    +"O que fazer:\n"
+    +"1. Gere o PDF no celular em que a vistoria foi feita (mesmo usuário).\n"
+    +"2. Se for nesse celular e mesmo assim der erro, NÃO limpe os dados do app e avise o responsável informando o Código acima.");
+}
 function _vcNormData(v){try{if(v&&v.finalizadoEmLocal){const t=Date.parse(v.finalizadoEmLocal);if(!isNaN(t))v.data_finalizacao={seconds:Math.floor(t/1000),nanoseconds:0};}}catch(_){}return v;}
 let _draftSalvando=false; // evita gravações concorrentes sobrepostas
 
@@ -3544,8 +3561,11 @@ window.abrirEditorFotos=async(id,data)=>{
         const eRua=(v.endereco&&v.endereco.rua)||"";
         const eNum=(v.endereco&&v.endereco.num)||"";
         const eNome=(v.responsavel&&v.responsavel.nome)||"";
+        if(entry.vistoriaId===DRAFT_KEY)continue;
+        if(data&&data.data&&v.data&&v.data!==data.data)continue;
+        if(!num||!eNum)continue;
         if(rua&&eRua&&rua===eRua&&num===eNum){fotos=entry.fotos;console.log("[RECUPERAÇÃO-EDITOR] Fotos por endereço! Chave:",entry.vistoriaId);break;}
-        if(nome&&eNome&&nome===eNome&&rua===eRua){fotos=entry.fotos;console.log("[RECUPERAÇÃO-EDITOR] Fotos por nome! Chave:",entry.vistoriaId);break;}
+        if(nome&&eNome&&nome===eNome&&rua===eRua&&num===eNum){fotos=entry.fotos;console.log("[RECUPERAÇÃO-EDITOR] Fotos por nome! Chave:",entry.vistoriaId);break;}
       }
     }catch(_){}
   }
@@ -6508,6 +6528,15 @@ window.acaoGerarPDFNovamente=async()=>{
     const fotosLocais=await localBuscarFotos(u.id);
     const dadosCompletos={...u.data,id:u.id};
     if(fotosLocais&&fotosLocais.length){dadosCompletos.fotosBase64=fotosLocais;}
+    else{
+      try{
+        if(await gdrive_isConnectedAsync()){
+          showToast("Buscando fotos no Drive...",3000);
+          const drF=await gdrive_buscarFotosVistoria(dadosCompletos,(pg)=>showToast("Baixando foto "+pg.atual+"/"+pg.total+"...",2000));
+          if(drF&&drF.length)dadosCompletos.fotosBase64=drF;
+        }
+      }catch(eg){console.warn("acaoGerarPDFNovamente Drive:",eg);}
+    }
     await regeRarPDF(dadosCompletos);
   }catch(e){
     console.error("acaoGerarPDFNovamente:",e);
@@ -7167,7 +7196,7 @@ function abrirDetalheVistoria(id,data){
     }
     if(!dadosCompletos.fotosBase64||!dadosCompletos.fotosBase64.length){
       const driveOk2=await gdrive_isConnectedAsync();
-      return alert("As fotos desta vistoria não estão disponíveis neste dispositivo"+(driveOk2?"":" e o Google Drive não está conectado")+".\n\nConecte o Google Drive em Perfil ou use o celular onde a vistoria foi gerada.");
+      return _vcErroSemFotos(data,id);
     }
     regeRarPDF(dadosCompletos);
   };c.appendChild(btnPDF);
@@ -7383,6 +7412,9 @@ window.salvarEdicaoResponsavel=async()=>{
 };
 
 async function regeRarPDF(data){
+  if(!data||!Array.isArray(data.fotosBase64)||!data.fotosBase64.length){
+    _vcErroSemFotos(data,data&&data.id);return;
+  }
   // Regenerar o PDF COMPLETO a partir dos dados do histórico (fotos do IndexedDB + checklist + assinaturas).
   // Estratégia: setup temporário do estado global usado pelo finalizarVistoria, chamar o gerador,
   // depois restaurar o estado anterior.
