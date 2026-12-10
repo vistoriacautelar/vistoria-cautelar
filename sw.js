@@ -16,7 +16,7 @@
 // VERSIONAMENTO: incremente CACHE_VERSION a cada mudança no index.html.
 // ============================================================================
 
-const CACHE_VERSION = "v20261209-1";
+const CACHE_VERSION = "v20261210-1";
 const CACHE_NAME = "vistoria-cautelar-" + CACHE_VERSION;
 // Cache das bibliotecas: separado e SEM versão do app — não é apagado a cada deploy.
 const LIBS_CACHE = "vc-libs-v1";

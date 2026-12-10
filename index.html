@@ -1763,9 +1763,24 @@ function localDB(){
 // (pressão de memória no iOS/Android, troca de rede, app indo pro background), o trabalho
 // é recuperado deste rascunho ao reabrir — em vez de evaporar com o objeto em memória.
 const DRAFT_KEY="__rascunho_ativo__";
+// ==== ANTI-DUPLICIDADE (v20261210) ====
+// Cada vistoria em campo ganha um _draftId e um _idFinal (ID do documento no Firestore)
+// gerados no aparelho. Assim: (1) a gravação é idempotente — repetir a finalização
+// regrava o MESMO documento em vez de criar outro; (2) um rascunho de vistoria já
+// finalizada nunca volta a ser oferecido para "Retomar".
+function _vcGerarId(){const c="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";let r="";const a=new Uint8Array(20);(self.crypto||window.crypto).getRandomValues(a);for(let i=0;i<20;i++)r+=c[a[i]%62];return r;}
+function _vcGarantirIds(v){if(!v)return v;if(!v._draftId)v._draftId="d"+Date.now().toString(36)+_vcGerarId().slice(0,6);if(!v._idFinal&&!v._retornoId)v._idFinal=_vcGerarId();return v;}
+function _vcFinalizados(){try{return JSON.parse(localStorage.getItem("vcFinalizados")||"[]");}catch(_){return [];}}
+function _vcMarcarFinalizado(v,docId){try{if(!v||!v._draftId)return;const l=_vcFinalizados().filter(x=>x.d!==v._draftId);l.push({d:v._draftId,id:docId||v._idFinal||"",t:Date.now(),rua:(v.endereco&&v.endereco.rua)||"",num:(v.endereco&&v.endereco.num)||"",nome:(v.responsavel&&v.responsavel.nome)||""});while(l.length>400)l.shift();localStorage.setItem("vcFinalizados",JSON.stringify(l));}catch(_){}}
+function _vcJaFinalizado(v){if(!v||!v._draftId)return null;return _vcFinalizados().find(x=>x.d===v._draftId)||null;}
+// Data real da finalização: a hora do APARELHO (finalizadoEmLocal) vale mais que o
+// serverTimestamp, que offline só "acontece" quando o sinal volta (ex.: 24/11).
+function _vcNormData(v){try{if(v&&v.finalizadoEmLocal){const t=Date.parse(v.finalizadoEmLocal);if(!isNaN(t))v.data_finalizacao={seconds:Math.floor(t/1000),nanoseconds:0};}}catch(_){}return v;}
 let _draftSalvando=false; // evita gravações concorrentes sobrepostas
 
 async function localSalvarRascunho(vistoria,fotos){
+  if(!vistoria||vistoria._finalizado||_vcJaFinalizado(vistoria))return false; // nunca ressuscita vistoria finalizada
+  _vcGarantirIds(vistoria);
   if(_draftSalvando)return false; // já tem uma gravação em curso; a próxima chamada cobre
   _draftSalvando=true;
   try{
@@ -2411,7 +2426,7 @@ window.carregarResumo=async()=>{
     }
     const docs=[];
     snap.forEach(d=>{
-      const v={id:d.id,...d.data()};
+      const v=_vcNormData({id:d.id,...d.data()});
       const dfin=v.data_finalizacao&&v.data_finalizacao.seconds?v.data_finalizacao.seconds*1000:0;
       const dcri=v.criadoEm&&v.criadoEm.seconds?v.criadoEm.seconds*1000:0;
       // Fallback: se timestamps do Firestore não estão disponíveis (vistoria salva
@@ -4319,6 +4334,10 @@ async function verificarRascunho(){
   try{
     const r=await localBuscarRascunho();
     if(!r||!r.vistoria)return;
+    if(r.vistoria._finalizado||_vcJaFinalizado(r.vistoria)){
+      console.warn("[Rascunho] descartado: vistoria já finalizada neste aparelho",r.vistoria._draftId);
+      await localApagarRascunho();return;
+    }
     const numFotos=(r.fotos||[]).length;
     const v=r.vistoria;
     // CRITÉRIO DE PRESERVAÇÃO DO RASCUNHO: muito mais permissivo que antes.
@@ -6950,6 +6969,7 @@ function _histCabecalho(id,texto,total,cor,fonte,bold,incluirCheckboxDia){
 // como fallback se a vistoria ainda não foi finalizada).
 function _sortVistoriasRecente(arr){
   return arr.slice().sort((a,b)=>{
+    _vcNormData(a);_vcNormData(b);
     const aT=(a.data_finalizacao&&a.data_finalizacao.seconds)||(a.criadoEm&&a.criadoEm.seconds)||0;
     const bT=(b.data_finalizacao&&b.data_finalizacao.seconds)||(b.criadoEm&&b.criadoEm.seconds)||0;
     return bT-aT;
@@ -6971,6 +6991,7 @@ function _histItemCard(v){
   // Hora da finalização (extrai HH:MM do timestamp). Se a vistoria não foi finalizada (pendente),
   // pega criadoEm como referência. Se nenhum dos dois existir, omite a hora.
   let horaTxt="";
+  _vcNormData(v);
   const ts=(v.data_finalizacao&&v.data_finalizacao.seconds)?v.data_finalizacao:(v.criadoEm&&v.criadoEm.seconds?v.criadoEm:null);
   if(ts){
     const d=new Date(ts.seconds*1000);
@@ -7115,15 +7136,17 @@ function abrirDetalheVistoria(id,data){
           const eRua=(v.endereco&&v.endereco.rua)||"";
           const eNum=(v.endereco&&v.endereco.num)||"";
           const eNome=(v.responsavel&&v.responsavel.nome)||"";
+          if(entry.vistoriaId===DRAFT_KEY)continue; // rascunho em aberto nunca serve de fonte
+          const eData=v.data||"";
+          if(data.data&&eData&&eData!==data.data)continue; // dia diferente = outra vistoria
+          if(!num||!eNum)continue; // sem número não dá pra garantir que é o mesmo imóvel
           if(rua&&eRua&&rua===eRua&&num===eNum){fotos=entry.fotos;console.log("[RECUPERAÇÃO] Fotos encontradas por endereço! Chave:",entry.vistoriaId);break;}
-          if(nome&&eNome&&nome===eNome&&rua===eRua){fotos=entry.fotos;console.log("[RECUPERAÇÃO] Fotos encontradas por nome+rua! Chave:",entry.vistoriaId);break;}
+          if(nome&&eNome&&nome===eNome&&rua===eRua&&num===eNum){fotos=entry.fotos;console.log("[RECUPERAÇÃO] Fotos encontradas por nome+rua! Chave:",entry.vistoriaId);break;}
         }
         // Última tentativa: se só existe UMA entrada com fotos e o ID não é o draft key,
         // provavelmente é esta vistoria
-        if(!fotos||!fotos.length){
-          const comFotos=allEntries.filter(e=>e.fotos&&e.fotos.length&&e.vistoriaId!=="__rascunho_ativo__");
-          if(comFotos.length===1){fotos=comFotos[0].fotos;console.log("[RECUPERAÇÃO] Única entrada com fotos encontrada! Chave:",comFotos[0].vistoriaId);}
-        }
+        // (removido em v20261210) "única entrada com fotos": pegava fotos de OUTRA
+        // vistoria (caso São Gabriel 126 com fotos de Pinhalzinho). Sem match exato → sem fotos.
       }catch(eScan){console.warn("Scan IndexedDB falhou:",eScan);}
     }
     const dadosCompletos={...data};
@@ -8023,6 +8046,11 @@ window.finalizarVistoria=async()=>{
   if(!currentVistoria){
     return alert("Sessão da vistoria foi perdida. Volte para a tela anterior e reinicie.");
   }
+  if(!window._modoRegerar){
+    const _jaFin=_vcJaFinalizado(currentVistoria);
+    if(_jaFin&&!confirm("⚠️ Esta vistoria JÁ FOI FINALIZADA neste aparelho em "+new Date(_jaFin.t).toLocaleString("pt-BR")+".\n\nFinalizar de novo pode gerar relatório repetido. Para corrigir dados, use o Histórico.\n\nDeseja finalizar mesmo assim?"))return;
+    _vcGarantirIds(currentVistoria);
+  }
   const idadeEl=document.getElementById("fin-idade");
   const idadeVal=idadeEl?idadeEl.value:"";
   // No modo regerar, validações de Idade/Status/assinaturas são puladas — usa dados do histórico
@@ -8569,7 +8597,7 @@ window.finalizarVistoria=async()=>{
     // data_finalizacao: gravada apenas quando a vistoria está sendo finalizada (não pendente).
     // Esse campo serve à coluna "Data da vistoria" da planilha do cliente e nunca deve ser
     // sobrescrito em edições posteriores — preserva o momento real da finalização.
-    if(!isPendente)vDoc.data_finalizacao=serverTimestamp();
+    if(!isPendente){vDoc.data_finalizacao=serverTimestamp();vDoc.finalizadoEmLocal=new Date().toISOString();}
     // (A gravação no Firestore foi movida para DEPOIS da geração do PDF — ver abaixo.)
     // ============================================================================
     // ORDEM CRÍTICA: gerar o PDF (e ZIP) ANTES de qualquer escrita no Firestore.
@@ -8649,7 +8677,7 @@ window.finalizarVistoria=async()=>{
       } else {
         // OFFLINE-FIRST: gera o ID localmente. Com persistentLocalCache,
         // setDoc enfileira a escrita offline — sincroniza quando o sinal voltar.
-        const novoRef=doc(collection(db,"vistorias"));
+        const novoRef=currentVistoria._idFinal?doc(db,"vistorias",currentVistoria._idFinal):doc(collection(db,"vistorias"));
         try{
           await Promise.race([
             setDoc(novoRef,vDoc),
@@ -8657,7 +8685,7 @@ window.finalizarVistoria=async()=>{
           ]);
         }catch(eAdd){
           if(/terminated|connection.*lost|unavailable/i.test(eAdd.message||"")){
-            try{_initDb();const r2=doc(collection(db,"vistorias"));await Promise.race([setDoc(r2,vDoc),new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),5000))]);vRef=r2;}
+            try{_initDb();const r2=doc(db,"vistorias",novoRef.id);await Promise.race([setDoc(r2,vDoc),new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),5000))]);vRef=r2;}
             catch(_){console.warn("Firestore add enfileirado (offline/timeout)");vRef=novoRef;}
           } else if(eAdd.message==="timeout"){
             console.warn("Firestore add timeout — escrita enfileirada no cache local");
@@ -8722,6 +8750,8 @@ window.finalizarVistoria=async()=>{
         window._ultimaFotoFachada={dataUrl:fachada.dataUrl,ambiente:"Fachada",tipo:fachada.tipo||"Vista",timestamp:fachada.timestamp||"",combinacoes:[]};
       }
     }catch(_){}
+    try{clearTimeout(_draftTimer);}catch(_){}
+    try{currentVistoria._finalizado=true;_vcMarcarFinalizado(currentVistoria,vRef&&vRef.id);}catch(_){}
     currentVistoria=null;fotosPendentes={};assinaturaData=null;ambientesExtras=[];
     localApagarRascunho(); // vistoria finalizada: rascunho não é mais necessário
     // Recarrega a tela de Finalização para mostrar o estado de sucesso com botões
@@ -8889,6 +8919,8 @@ window.marcarAusentePassivelRetorno=async()=>{
     }
     showToast("Ausente registrado! Disponível em \"Ausentes Pendentes\" para retorno.",4500);
     // Limpar estado e voltar
+    try{clearTimeout(_draftTimer);}catch(_){}
+    try{currentVistoria._finalizado=true;_vcMarcarFinalizado(currentVistoria,vRef&&vRef.id);}catch(_){}
     currentVistoria=null;fotosPendentes={};assinaturaData=null;ambientesExtras=[];
     localApagarRascunho(); // ausente registrado e persistido: descarta rascunho
     goTo("s-dash"); // volta para a página inicial, pronto para nova vistoria
@@ -11506,12 +11538,16 @@ async function _gdrive_buscarFotosEmPastaColetor(token,coletorFolderId,vDoc,onPr
   let r=await fetch("https://www.googleapis.com/drive/v3/files?q="+encodeURIComponent(q)+"&fields=files(id,name)&spaces=drive",{headers:{Authorization:"Bearer "+token}});
   let d=await r.json();
   if(!d.files||!d.files.length)return null;
-  let vistFolderId=d.files[0].id;
-  if(d.files.length>1){
-    const matchId=d.files.find(f=>f.name.includes(idCurto));
-    if(matchId)vistFolderId=matchId.id;
-    else if(endRua){const matchRua=d.files.find(f=>f.name.includes(endRua));if(matchRua)vistFolderId=matchRua.id;}
+  // Só aceita pasta que comprovadamente é desta vistoria (ID curto, ou rua+número únicos).
+  let vistFolderId=null;
+  const matchId=idCurto?d.files.find(f=>f.name.includes(idCurto)):null;
+  if(matchId)vistFolderId=matchId.id;
+  else if(endRua){
+    const numEnd=String((vDoc.endereco&&vDoc.endereco.num)||"").trim();
+    const cands=d.files.filter(f=>f.name.includes(endRua)&&(!numEnd||f.name.includes(numEnd)));
+    if(numEnd&&cands.length===1)vistFolderId=cands[0].id;
   }
+  if(!vistFolderId){console.warn("[Drive] pasta da vistoria não identificada com segurança — ignorando",vDoc.id);return null;}
   // Buscar pasta fotos
   q="mimeType='application/vnd.google-apps.folder' and name='fotos' and '"+vistFolderId+"' in parents and trashed=false";
   r=await fetch("https://www.googleapis.com/drive/v3/files?q="+encodeURIComponent(q)+"&fields=files(id)&spaces=drive",{headers:{Authorization:"Bearer "+token}});
